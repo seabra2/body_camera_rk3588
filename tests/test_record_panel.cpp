@@ -1,0 +1,399 @@
+// 录像面板的单元测试：按键怎样触发开始和停止、什么状态亮什么灯、脚本失败或状态文件异常时的处理。
+// 用假的控制脚本代替真实脚本，不需要驱动和开发板。
+
+#include "nodes/RecordPanel.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <utime.h>
+
+namespace {
+
+using nodes::PanelLight;
+using nodes::RecordPanel;
+using nodes::RecordPanelConfig;
+using Clock = std::chrono::steady_clock;
+
+int g_checks = 0;
+int g_failures = 0;
+
+#define CHECK(condition)                                                     \
+    do {                                                                     \
+        ++g_checks;                                                          \
+        if (!(condition)) {                                                  \
+            ++g_failures;                                                    \
+            std::printf("FAIL %s:%d: %s\n", __func__, __LINE__, #condition); \
+        }                                                                    \
+    } while (0)
+
+void sleepMs(int ms)
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+// 假的项目目录。脚本把收到的命令写进 calls；存在 slow、fail 这类文件时模拟对应的情况
+class Project {
+public:
+    Project()
+    {
+        char path[] = "/tmp/test_record_panel.XXXXXX";
+        if (!::mkdtemp(path)) {
+            std::perror("mkdtemp");
+            std::exit(1);
+        }
+        root_ = path;
+        ::mkdir((root_ + "/scripts").c_str(), 0755);
+        write("scripts/record_app_control.sh",
+              "cd \"$(dirname \"$0\")/..\"\n"
+              "echo \"$* $RECORD_APP_RECORD_MODE\" >>calls\n"
+              "case $1 in\n"
+              "status) [ -f slow_status ] && sleep 0.3 ;;\n"
+              "start)\n"
+              "  [ -f slow ] && sleep 0.3\n"
+              "  [ -f hang ] && exec sleep 30\n"
+              "  [ -f fail ] && exit 1\n"
+              "  echo '{\"state\": \"recording\"}' >\"$RECORD_APP_STATUS_PATH\" ;;\n"
+              "stop)\n"
+              "  [ -f fail ] && exit 1\n"
+              "  echo '{\"state\": \"stopped\"}' >\"$RECORD_APP_STATUS_PATH\" ;;\n"
+              "esac\n"
+              "exit 0\n");
+        write("scripts/preview_only_control.sh", "cd \"$(dirname \"$0\")/..\"\necho \"preview $*\" >>calls\n");
+    }
+    ~Project()
+    {
+        const std::string command = "rm -rf '" + root_ + "'";
+        if (std::system(command.c_str()) != 0) {
+            std::printf("cleanup failed: %s\n", root_.c_str());
+        }
+    }
+    Project(const Project &) = delete;
+    Project &operator=(const Project &) = delete;
+
+    std::string path(const std::string &name) const { return root_ + "/" + name; }
+    void write(const std::string &name, const std::string &text) const { std::ofstream(path(name)) << text; }
+    void remove(const std::string &name) const { ::unlink(path(name).c_str()); }
+    void status(const std::string &json) const { write("status.json", json); }
+
+    // 返回到目前为止的命令并清空
+    std::string takeCalls() const
+    {
+        std::ifstream file(path("calls"));
+        const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        remove("calls");
+        return text;
+    }
+
+    RecordPanelConfig config() const
+    {
+        RecordPanelConfig config;
+        config.root = root_;
+        config.status_path = path("status.json");
+        return config;
+    }
+
+private:
+    std::string root_;
+};
+
+// 一直推进到脚本全部执行完
+PanelLight settle(RecordPanel &panel)
+{
+    const auto deadline = Clock::now() + std::chrono::seconds(10);
+    PanelLight light = panel.update();
+    while (panel.busy() && Clock::now() < deadline) {
+        sleepMs(5);
+        light = panel.update();
+    }
+    CHECK(!panel.busy());
+    return light;
+}
+
+void press(RecordPanel &panel, int hold_ms = 100)
+{
+    static std::uint64_t now_ns = 1000000000U;
+    panel.onKey(true, now_ns);
+    now_ns += static_cast<std::uint64_t>(hold_ms) * 1000000U;
+    panel.onKey(false, now_ns);
+    now_ns += 1000000000U;
+}
+
+const char *const kStartCalls = "preview stop\nstart base manual\n";
+
+void testStartAndStop()
+{
+    Project project;
+    RecordPanel panel(project.config());
+
+    // 启动时先检查一次状态，没有状态文件表示空闲
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == "status manual\n");
+
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+    CHECK(project.takeCalls() == kStartCalls);
+
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == "stop manual\n");
+}
+
+void testMode()
+{
+    Project project;
+    RecordPanelConfig config = project.config();
+    config.mode = "usb";
+    RecordPanel panel(config);
+    settle(panel);
+    project.takeCalls();
+
+    press(panel);
+    settle(panel);
+    CHECK(project.takeCalls() == "preview stop\nstart usb manual\n");
+}
+
+void testIgnoredKeys()
+{
+    Project project;
+    RecordPanel panel(project.config());
+    settle(panel);
+    project.takeCalls();
+
+    panel.onKey(false, 5);  // 程序启动时已经按着，只收到松开
+    press(panel, 1000);     // 长按
+    panel.onKey(true, 10);  // 只按下，还没有松开
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls().empty());
+
+    // 丢了一次松开事件：以最后一次按下为准，不会当成长按
+    panel.onKey(true, 5000000000U);
+    panel.onKey(false, 5100000000U);
+    CHECK(settle(panel) == PanelLight::Recording);
+    CHECK(project.takeCalls() == kStartCalls);
+}
+
+void testKeyWhileBusy()
+{
+    Project project;
+    project.write("slow", "");
+    RecordPanel panel(project.config());
+    settle(panel);
+    project.takeCalls();
+
+    // 正在启动时连按，不能启动两次，也不能刚启动就停止
+    press(panel);
+    panel.update();
+    press(panel);
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+    CHECK(project.takeCalls() == kStartCalls);
+}
+
+void testKeyDuringRefresh()
+{
+    Project project;
+    project.write("slow_status", "");
+    RecordPanel panel(project.config());
+    panel.update();
+
+    // 后台检查状态时按键不能丢
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+    CHECK(project.takeCalls() == std::string("status manual\n") + kStartCalls);
+}
+
+void testStartFailure()
+{
+    Project project;
+    project.write("fail", "");
+    RecordPanel panel(project.config());
+    settle(panel);
+    project.takeCalls();
+
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Error);
+    CHECK(project.takeCalls() == kStartCalls);
+
+    // 之后改由界面录像并正常结束，错误灯不能再亮起来
+    project.status(R"({"state": "recording"})");
+    CHECK(panel.update() == PanelLight::Recording);
+    project.status(R"({"state": "stopped"})");
+    CHECK(panel.update() == PanelLight::Off);
+
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Error);
+    project.takeCalls();
+
+    // 再按一次重新开始，成功后错误灯熄灭
+    project.remove("fail");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+    CHECK(project.takeCalls() == kStartCalls);
+}
+
+void testStopFailure()
+{
+    Project project;
+    project.status(R"({"state": "recording"})");
+    RecordPanel panel(project.config());
+    settle(panel);
+
+    // 停止失败时录像可能还在继续，灯不能灭；之后保存成功也不能显示出错
+    project.write("fail", "");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+    project.status(R"({"state": "stopped"})");
+    CHECK(panel.update() == PanelLight::Off);
+}
+
+void testMissingScript()
+{
+    Project project;
+    project.remove("scripts/record_app_control.sh");
+    RecordPanel panel(project.config());
+    CHECK(settle(panel) == PanelLight::Off);
+
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Error);
+}
+
+void testHangingScript()
+{
+    Project project;
+    RecordPanelConfig config = project.config();
+    config.script_timeout_ms = 300;
+    RecordPanel panel(config);
+    settle(panel);
+
+    project.write("hang", "");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Error);
+
+    // 超时之后按键仍然可用
+    project.remove("hang");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+}
+
+void testStatusToLight()
+{
+    const struct {
+        const char *json;
+        PanelLight light;
+    } cases[] = {
+        {R"({"state": "idle"})", PanelLight::Off},
+        {R"({"state":"stopped","startup_state":"stopped"})", PanelLight::Off},
+        {R"({"state": "starting", "recording_active": false})", PanelLight::Off},
+        {R"({"state": "starting", "recording_active": true})", PanelLight::Recording},
+        {R"({"startup_state": "capturing", "state": "running"})", PanelLight::Recording},
+        {R"({"state": "running", "startup_state": "stopping"})", PanelLight::Recording},
+        {R"({"state": "stopping"})", PanelLight::Recording},
+        {R"({"state": "error"})", PanelLight::Error},
+        {"{\n  \"state\" :\n \"error\"\n}\n", PanelLight::Error},
+        // 其他字段的内容里出现 state，不能认错
+        {R"({"error_message": "\"state\": \"error\"", "x": "state", "state": "recording"})", PanelLight::Recording},
+    };
+
+    Project project;
+    RecordPanel panel(project.config());
+    settle(panel);
+    for (const auto &c : cases) {
+        project.status(c.json);
+        const PanelLight light = panel.update();
+        CHECK(light == c.light);
+        if (light != c.light) {
+            std::printf("  json: %s\n", c.json);
+        }
+    }
+
+    // 文件损坏时保留上一次的状态
+    for (const char *broken : {"", "{", "{\"state\"", "{\"state\":", "{\"state\": \"stop"}) {
+        project.status(broken);
+        CHECK(panel.update() == PanelLight::Recording);
+    }
+}
+
+void testKeyFollowsStatus()
+{
+    Project project;
+    RecordPanel panel(project.config());
+    settle(panel);
+    project.takeCalls();
+
+    // 录像由界面启动，按键也能停止
+    project.status(R"({"state": "starting"})");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == "stop manual\n");
+
+    // 正在保存时按键无效
+    project.status(R"({"state": "stopping"})");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+    CHECK(project.takeCalls().empty());
+
+    // 上次出错之后可以直接重新开始
+    project.status(R"({"state": "error"})");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+    CHECK(project.takeCalls() == kStartCalls);
+}
+
+void testStaleStatus()
+{
+    Project project;
+    RecordPanelConfig config = project.config();
+    config.stale_ms = 200;
+    project.status(R"({"state": "recording"})");
+    RecordPanel panel(config);
+    settle(panel);
+    project.takeCalls();
+
+    // 状态很久没有更新：让脚本检查，但不会每次都检查
+    const std::time_t old_time = std::time(nullptr) - 100;
+    const struct utimbuf times = {old_time, old_time};
+    CHECK(::utime(project.path("status.json").c_str(), &times) == 0);
+    sleepMs(250);
+    panel.update();
+    settle(panel);
+    panel.update();
+    CHECK(project.takeCalls() == "status manual\n");
+
+    // 空闲时文件本来就不更新，不需要检查
+    project.status(R"({"state": "stopped"})");
+    CHECK(::utime(project.path("status.json").c_str(), &times) == 0);
+    sleepMs(250);
+    panel.update();
+    settle(panel);
+    CHECK(project.takeCalls().empty());
+}
+
+}  // namespace
+
+int main()
+{
+    testStartAndStop();
+    testMode();
+    testIgnoredKeys();
+    testKeyWhileBusy();
+    testKeyDuringRefresh();
+    testStartFailure();
+    testStopFailure();
+    testMissingScript();
+    testHangingScript();
+    testStatusToLight();
+    testKeyFollowsStatus();
+    testStaleStatus();
+    std::printf("test_record_panel: checks=%d failures=%d\nresult=%s\n", g_checks, g_failures,
+                g_failures ? "fail" : "pass");
+    return g_failures ? 1 : 0;
+}

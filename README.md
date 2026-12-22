@@ -44,14 +44,14 @@ flowchart LR
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
 | 4K30 | 实验性，未验证，未开放 |
 | RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 ffmpeg 接收端验证过，未用 RTSP 服务器和开发板验证 |
-| 实体按键和指示灯 | 驱动已写完，未编译、未上板；使用它的应用还没有写 |
+| 实体按键和指示灯 | 驱动和应用已写完，未编译、未上板 |
 | 60 fps | 未验证，未开放；取决于传感器驱动是否提供该模式 |
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `src/app/` | 程序入口：`record_app`（后端）、`qt_frontend`（界面） |
+| `src/app/` | 程序入口：`record_app`（后端）、`qt_frontend`（界面）、`record_panel_app`（按键和指示灯） |
 | `src/frontend/` | Qt 界面：录像流程控制、预览接收、状态显示 |
 | `src/nodes/` | 媒体节点与主流程 `RecordAppPipeline.cpp` |
 | `src/min_demo/` | V4L2、MPP、RGA、OSD 等底层 C 模块，以及模拟摄像头程序 |
@@ -111,6 +111,7 @@ make record_app                          # 后端
 USE_RGA=1 make -B record_app             # 启用 RGA 预处理
 USE_RKNN_DETECTOR=1 make -B record_app   # 启用 AI 检测
 make qt_frontend                         # Qt 界面，需要 Qt5（Debian/Ubuntu 上是 qtbase5-dev）
+make record_panel_app                    # 按键和指示灯程序，需要先加载驱动，见 drivers/record_panel/
 ```
 
 切换 `USE_*` 开关时要加 `-B` 强制重编，否则会沿用旧的目标文件。
@@ -126,6 +127,7 @@ make test_preprocess       # 格式转换、去行填充、缩放旋转、水印
 make test_frame_worker     # 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧
 make test_preview          # JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止
 make test_ai               # 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理
+make test_record_panel     # 按键控制录像、状态对应的灯、脚本失败或卡住、状态文件损坏
 make test_frontend         # Qt 界面：开始和停止的顺序、脚本卡住、状态文件损坏、预览重连，需要 Qt5
 make test_record_output    # 推流卡住或断开、麦克风失灵时，本地录像仍然完整
 make test_scripts          # 控制脚本：开始和停止、录像中途失败、断电后恢复、重新编译的条件

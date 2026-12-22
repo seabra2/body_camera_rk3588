@@ -2,7 +2,7 @@
 
 一个录像按键和两个指示灯，对应用提供 `/dev/record_panel`。目标内核是 5.10。
 
-> 状态：代码已写完，**未编译、未上板**。使用它的应用程序还没有写。
+> 状态：驱动和应用都已写完，**未编译、未上板**。
 
 ## 硬件
 
@@ -52,6 +52,23 @@ make -C drivers/record_panel KDIR=<内核目录> CROSS_COMPILE=aarch64-none-linu
 1. 把 `record-panel.dtsi` 复制到内核的 `arch/arm64/boot/dts/rockchip/`。
 2. 在 `topeet-rk3588-linux.dts` 末尾加一行 `#include "record-panel.dtsi"`。它会关闭原来占用这些引脚的 `leds` 和 `dht11` 节点。
 3. 重新编译设备树并烧写到板子。
+
+## 应用
+
+`record_panel_app`（`src/app/record_panel_main.cpp`，判断逻辑在 `src/nodes/RecordPanel.cpp`）在项目目录中用 root 运行：
+
+```bash
+make record_panel_app
+./build/record_panel_app                          # 默认用 base 模式录像
+RECORD_PANEL_MODE=usb ./build/record_panel_app    # 用 USB 摄像头录像
+```
+
+- 短按在松开时生效：空闲或出错时开始录像，录像时停止。按住 1 秒以上算长按，目前不处理，留给以后的重点标记。
+- 开始或停止还没执行完、正在保存时，按键无效。
+- 录像灯在保存期间继续亮，熄灭才表示文件已经写完。错误灯亮时再按一次会重新开始录像。
+- 退出这个程序不会停止录像，但两个灯会熄灭。
+- 按键录像用的是 `RECORD_PANEL_MODE` 对应的配置，不是界面里选择的配置，而且默认不开预览。启动本程序时设置的 `RECORD_APP_*` 环境变量会传给录像脚本，例如 `RECORD_APP_PREVIEW_ENABLE=1` 可以打开预览。
+- 开始录像前会停掉界面的空闲预览，录像结束后由界面重新启动。和界面同时使用还没有测试过。
 
 ## 上板检查
 

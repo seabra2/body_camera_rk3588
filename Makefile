@@ -104,6 +104,12 @@ AI_OFFLINE_DETECT_SRCS := \
 	tools/ai_offline_detect.cpp \
 	src/nodes/RuntimeStatus.cpp \
 	$(AI_CPP_SRCS)
+RECORD_PANEL_CPP_SRCS := \
+	src/nodes/ProcessNode.cpp \
+	src/nodes/RecordPanel.cpp
+RECORD_PANEL_APP_SRCS := \
+	$(RECORD_PANEL_CPP_SRCS) \
+	src/app/record_panel_main.cpp
 FAKE_PRODUCER_SRCS := \
 	src/min_demo/fake_producer.c \
 	src/min_demo/v4l2_capture.c \
@@ -136,6 +142,9 @@ TEST_FRAME_WORKER_SRCS := \
 	tests/test_frame_worker.cpp \
 	src/nodes/FramePool.cpp \
 	src/nodes/FrameWorker.cpp
+TEST_RECORD_PANEL_SRCS := \
+	tests/test_record_panel.cpp \
+	$(RECORD_PANEL_CPP_SRCS)
 TEST_PREVIEW_SRCS := \
 	tests/test_preview.cpp \
 	$(PREVIEW_CPP_SRCS)
@@ -168,21 +177,23 @@ NODE_PIPELINE_C_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(NODE_PIPELINE_C_SRCS))
 RECORD_APP_CPP_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(RECORD_APP_CPP_SRCS))
 AI_OFFLINE_DETECT_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(AI_OFFLINE_DETECT_SRCS)) $(OBJ_DIR)/src/min_demo/nv12_transform.o $(OBJ_DIR)/src/utils.o
 RECORD_APP_OBJS := $(NODE_PIPELINE_C_OBJS) $(RECORD_APP_CPP_OBJS)
+RECORD_PANEL_APP_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(RECORD_PANEL_APP_SRCS))
 FAKE_PRODUCER_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(FAKE_PRODUCER_SRCS))
 TEST_CONFIG_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(TEST_CONFIG_SRCS))
 TEST_PREPROCESS_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_PREPROCESS_SRCS)) $(patsubst %.c,$(OBJ_DIR)/%.o,$(TEST_PREPROCESS_C_SRCS)) $(patsubst %.c,$(OBJ_DIR)/fake_rga/%.o,$(TEST_PREPROCESS_RGA_SRCS))
 TEST_V4L2_CAPTURE_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_V4L2_CAPTURE_SRCS)) $(OBJ_DIR)/src/min_demo/v4l2_capture.o $(OBJ_DIR)/src/min_demo/mjpeg_decoder.o
 TEST_RECORD_OUTPUT_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_RECORD_OUTPUT_SRCS)) $(OBJ_DIR)/src/utils.o
 TEST_FRAME_WORKER_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_FRAME_WORKER_SRCS))
+TEST_RECORD_PANEL_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_RECORD_PANEL_SRCS))
 TEST_PREVIEW_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_PREVIEW_SRCS)) $(OBJ_DIR)/src/min_demo/preview_image.o $(OBJ_DIR)/src/min_demo/osd_overlay.o
 TEST_MPP_ENCODER_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(TEST_MPP_ENCODER_SRCS))
 TEST_AI_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/fake_rknn/%.o,$(TEST_AI_SRCS)) $(OBJ_DIR)/src/min_demo/nv12_transform.o $(OBJ_DIR)/src/utils.o
 FRONTEND_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(FRONTEND_SRCS)) $(patsubst %.hpp,$(OBJ_DIR)/%.moc.o,$(FRONTEND_MOC_HEADERS))
 QT_FRONTEND_OBJS := $(OBJ_DIR)/src/app/qt_frontend_main.o $(FRONTEND_OBJS)
 TEST_FRONTEND_OBJS := $(OBJ_DIR)/tests/test_frontend.o $(FRONTEND_OBJS)
-DEPS := $(RECORD_APP_OBJS:.o=.d) $(AI_OFFLINE_DETECT_OBJS:.o=.d) $(FAKE_PRODUCER_OBJS:.o=.d) $(TEST_CONFIG_OBJS:.o=.d) $(TEST_PREPROCESS_OBJS:.o=.d) $(TEST_V4L2_CAPTURE_OBJS:.o=.d) $(TEST_RECORD_OUTPUT_OBJS:.o=.d) $(TEST_MPP_ENCODER_OBJS:.o=.d) $(TEST_FRAME_WORKER_OBJS:.o=.d) $(TEST_PREVIEW_OBJS:.o=.d) $(TEST_AI_OBJS:.o=.d) $(QT_FRONTEND_OBJS:.o=.d) $(TEST_FRONTEND_OBJS:.o=.d)
+DEPS := $(RECORD_APP_OBJS:.o=.d) $(AI_OFFLINE_DETECT_OBJS:.o=.d) $(RECORD_PANEL_APP_OBJS:.o=.d) $(FAKE_PRODUCER_OBJS:.o=.d) $(TEST_CONFIG_OBJS:.o=.d) $(TEST_PREPROCESS_OBJS:.o=.d) $(TEST_V4L2_CAPTURE_OBJS:.o=.d) $(TEST_RECORD_OUTPUT_OBJS:.o=.d) $(TEST_MPP_ENCODER_OBJS:.o=.d) $(TEST_FRAME_WORKER_OBJS:.o=.d) $(TEST_RECORD_PANEL_OBJS:.o=.d) $(TEST_PREVIEW_OBJS:.o=.d) $(TEST_AI_OBJS:.o=.d) $(QT_FRONTEND_OBJS:.o=.d) $(TEST_FRONTEND_OBJS:.o=.d)
 
-.PHONY: all record_app ai_offline_detect qt_frontend fake_producer test_config test_v4l2_capture test_preprocess test_record_output test_mpp_encoder test_frame_worker test_preview test_ai test_frontend test_scripts clean
+.PHONY: all record_app ai_offline_detect qt_frontend record_panel_app fake_producer test_config test_v4l2_capture test_preprocess test_record_output test_mpp_encoder test_frame_worker test_preview test_ai test_record_panel test_frontend test_scripts clean
 
 all: fake_producer record_app
 
@@ -192,10 +203,12 @@ ai_offline_detect: $(BIN_DIR)/ai_offline_detect
 
 qt_frontend: $(BIN_DIR)/qt_frontend
 
+record_panel_app: $(BIN_DIR)/record_panel_app
+
 fake_producer: $(BIN_DIR)/fake_producer
 
 # 以下各项编译后直接运行
-test_config test_v4l2_capture test_preprocess test_record_output test_mpp_encoder test_frame_worker test_preview test_ai: %: $(BIN_DIR)/%
+test_config test_v4l2_capture test_preprocess test_record_output test_mpp_encoder test_frame_worker test_preview test_ai test_record_panel: %: $(BIN_DIR)/%
 	./$<
 
 test_scripts:
@@ -235,6 +248,10 @@ $(OBJ_DIR)/%.moc.cpp: %.hpp
 $(OBJ_DIR)/%.moc.o: $(OBJ_DIR)/%.moc.cpp
 	$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
 
+$(BIN_DIR)/record_panel_app: $(RECORD_PANEL_APP_OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@
+
 $(BIN_DIR)/fake_producer: $(FAKE_PRODUCER_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS) $(LDLIBS_COMMON)
@@ -258,6 +275,10 @@ $(BIN_DIR)/test_record_output: $(TEST_RECORD_OUTPUT_OBJS)
 $(BIN_DIR)/test_frame_worker: $(TEST_FRAME_WORKER_OBJS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) -lpthread
+
+$(BIN_DIR)/test_record_panel: $(TEST_RECORD_PANEL_OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@
 
 $(BIN_DIR)/test_preview: $(TEST_PREVIEW_OBJS)
 	@mkdir -p $(dir $@)
