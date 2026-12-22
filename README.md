@@ -1,0 +1,145 @@
+# body_camera_rk3588
+
+基于 RK3588 的执法记录仪原型，运行嵌入式 Linux：从 MIPI 摄像头（OV13855）或 USB 摄像头采集视频，经 RGA 预处理和 MPP 硬件编码，与板载麦克风音频一起封装为 MP4，并提供实时预览、RTSP 推流和可选的 AI 检测旁路。
+
+> 当前是第一版，**尚未在开发板上验证**。后续计划见 [TODO.md](TODO.md)。
+
+## 架构
+
+```mermaid
+flowchart LR
+    CAM["OV13855 / RKISP<br/>或 USB 摄像头"] --> SRC["VideoSourceNode<br/>V4L2 MMAP"]
+    SRC --> PRE["VideoPreprocessNode<br/>RGA / OSD"]
+    PRE --> RQ["录像队列<br/>满则阻塞"]
+    PRE --> PQ["预览队列<br/>丢最旧帧"]
+    PRE --> AQ["AI 队列<br/>丢最旧帧"]
+    RQ --> ENC["VideoEncoderNode<br/>MPP H.264"]
+    ENC --> LQ["录像输出队列<br/>不丢数据"]
+    ENC --> SQ["推流输出队列<br/>积压则重连"]
+    LQ --> MP4["ffmpeg<br/>本地 MP4"]
+    SQ --> RTSP["ffmpeg<br/>RTSP"]
+    MIC["ES8388 麦克风"] --> AAC["arecord + ffmpeg AAC"]
+    AAC --> MP4
+    AAC --> RTSP
+    PQ --> MJPEG["PreviewNode<br/>HTTP MJPEG"]
+    AQ --> AI["AiInferNode<br/>RKNN YOLOv5s"]
+    AI --> JSONL["检测结果 JSONL"]
+    MJPEG --> QT["Qt 前端"]
+```
+
+采集和预处理在主线程串行执行；录像、预览、AI 各有一个工作线程和一条有界队列，预览或 AI 变慢时只丢自己的帧，出错或打不开时只关闭自己，录像继续。每帧画面只复制一次，由各分支共用。
+
+编码后的数据再分发给各路输出，每路有独立的队列、写线程和 ffmpeg 进程。推流断开或卡住时自动重连，麦克风失灵时改为只录视频，都不会中断本地录像。
+
+## 功能状态
+
+“已实现”表示代码已完成，并在电脑上用单元测试或模拟设备验证过；**所有功能都还没有上板验证**。
+
+| 功能 | 状态 |
+|---|---|
+| 1080p30 / 720p30 录像 | 已实现，待上板验证；产品配置中仅开放这两档 |
+| USB 摄像头（MJPEG）720p30 | 代码已接入，只在电脑上用模拟摄像头验证过，未用真实摄像头和开发板验证 |
+| 有声 MP4 | 已实现，待上板验证；音画偏移未测量 |
+| HTTP MJPEG 预览 | 已实现，待上板验证；浏览器和 Qt 界面共用 |
+| AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
+| 4K30 | 实验性，未验证，未开放 |
+| RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 ffmpeg 接收端验证过，未用 RTSP 服务器和开发板验证 |
+| 60 fps | 未验证，未开放；取决于传感器驱动是否提供该模式 |
+
+## 目录
+
+| 路径 | 内容 |
+|---|---|
+| `src/app/` | 程序入口：`record_app`（后端）、`qt_frontend`（界面） |
+| `src/frontend/` | Qt 界面：录像流程控制、预览接收、状态显示 |
+| `src/nodes/` | 媒体节点与主流程 `RecordAppPipeline.cpp` |
+| `src/min_demo/` | V4L2、MPP、RGA、OSD 等底层 C 模块，以及模拟摄像头程序 |
+| `config/`、`configs/` | 采集编码参数、录像档位 |
+| `scripts/` | 运行、控制与验证脚本 |
+| `third_party/` | RKNN 的头文件、运行库和模型，RGA 头文件（只给测试用）；MPP 由 `scripts/build_mpp.sh` 下载编译，不放在仓库里 |
+| `docs/` | 架构说明、开发日志、无摄像头验证方法 |
+
+## 快速开始
+
+在开发板上运行，需要 `git`、`gcc`/`g++`、`make`、`cmake`、`pkg-config`、`libjpeg` 开发包、`ffmpeg` 和 `alsa-utils`；使用 `rga720*` 模式还需要 `librga`。
+
+```bash
+# 1. 检查摄像头、声卡等硬件；默认节点和声卡名不一定适合你的板子，不一致时用
+#    RECORD_APP_CAPTURE_DEVICE 和 AUDIO_DEVICE 指定
+bash scripts/check_record_app_hardware.sh
+
+# 2. 录制 10 秒 1080p30 有声 MP4，首次运行会联网下载并编译 MPP
+APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 10
+```
+
+板子不能联网时，先在别的电脑上下载 `scripts/build_mpp.sh` 中指定版本的 MPP 源码，拷到板子后用 `MPP_SOURCE_DIR=<源码目录>` 指定。
+
+输出默认在 `media/test_output/`，脚本结束前会用 `ffprobe` 和 `ffmpeg` 校验文件。
+
+找不到麦克风时仍然录像，只是没有声音。
+
+`APPLY_REAL_CAMERA_IQ` 默认为 `1`，会修改 `/etc/iqfiles/` 中的摄像头参数并重启 3A 服务，需要 root 权限；它用于避免暗光下自动曝光把帧率拉低。
+
+常用选项：
+
+```bash
+# 录像同时开启网页预览，浏览器访问 http://<板子IP>:8080/（无鉴权，仅限可信网络）
+RECORD_APP_PREVIEW_ENABLE=1 RECORD_APP_PREVIEW_WIDTH=640 RECORD_APP_PREVIEW_HEIGHT=360 \
+  APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 60
+
+# 同时推流；record_app 只负责推送，需要先运行一个 RTSP 服务器
+RECORD_APP_RTSP_URL=rtsp://<服务器>:8554/live \
+  APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 60
+
+# 使用 USB 摄像头录 720p30；先用 v4l2-ctl --list-devices 查看设备节点
+RECORD_APP_CAPTURE_DEVICE=/dev/video<编号> bash scripts/run_record_app_live_mux.sh usb 10
+
+# 查看全部模式和环境变量
+bash scripts/run_record_app_live_mux.sh help
+```
+
+后台启停使用 `scripts/record_app_control.sh start|stop|status`。录像结束后，MP4 旁边会生成同名的 `.json`，记录实际帧率、编码和写盘耗时等信息；状态和日志分别在 `media/test_output/record_app_status.json` 和 `logs/record_app_control/`。
+
+图形界面使用 `bash scripts/run_qt_frontend_real_screen.sh`；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
+
+## 编译目标
+
+```bash
+make record_app                          # 后端
+USE_RGA=1 make -B record_app             # 启用 RGA 预处理
+USE_RKNN_DETECTOR=1 make -B record_app   # 启用 AI 检测
+make qt_frontend                         # Qt 界面，需要 Qt5（Debian/Ubuntu 上是 qtbase5-dev）
+```
+
+切换 `USE_*` 开关时要加 `-B` 强制重编，否则会沿用旧的目标文件。
+
+## 测试
+
+以下单元测试用假的摄像头驱动、RGA 库、MPP 库、RKNN 库和 ffmpeg 代替真实环境，不需要开发板。它们验证程序逻辑，不能代替板端测试：
+
+```bash
+make test_config           # 配置文件：默认值、写错时的提示、自带的配置都能读
+make test_v4l2_capture     # 取帧、坏帧、丢帧统计、超时、资源释放、MJPEG 解码
+make test_preprocess       # 格式转换、去行填充、缩放旋转、水印；RGA 失败时改用 CPU
+make test_frame_worker     # 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧
+make test_preview          # JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止
+make test_ai               # 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理
+make test_frontend         # Qt 界面：开始和停止的顺序、脚本卡住、状态文件损坏、预览重连，需要 Qt5
+make test_record_output    # 推流卡住或断开、麦克风失灵时，本地录像仍然完整
+make test_scripts          # 控制脚本：开始和停止、录像中途失败、断电后恢复、重新编译的条件
+bash scripts/build_mpp.sh  # 下一项需要 MPP 头文件
+make test_mpp_encoder      # 行填充、分段输出、硬件超时、资源释放
+```
+
+没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
+
+## 已知问题
+
+- AI 检测只用假的 RKNN 库测试过，真实模型的检测结果和耗时未验证。
+- MP4 按固定帧率生成时间戳，采集掉帧时画面会比声音短，造成音画不同步。
+- USB 摄像头目前只能用命令行录像，Qt 界面和空闲预览还不支持选择它。
+- 录像路径上每帧有 3 次 CPU 整帧拷贝，转换格式或用 CPU 缩放时更多。
+- 音频和视频没有统一时钟，长时间录像的音画漂移未测量。
+- HTTP 预览没有鉴权，默认监听所有网卡，只能在可信网络中使用。
+
+设计说明见[总体架构设计](docs/architecture/总体架构设计.md)，改动过程见[重构日志](docs/dev_logs/20261222_项目瘦身与重构_开发日志.md)、[AI 检测重写日志](docs/dev_logs/20261222_AI检测重写_开发日志.md)和 [USB 摄像头支持日志](docs/dev_logs/20261222_USB摄像头MJPEG支持_开发日志.md)。

@@ -1,0 +1,646 @@
+// Qt 界面的测试：状态解析、录像配置、AI 摘要、脚本执行、预览接收，以及用假脚本走完整的录像流程。
+// 使用 QT_QPA_PLATFORM=offscreen 运行，不需要显示器和摄像头。
+
+#include "../src/frontend/MainWindow.hpp"
+
+#include <QApplication>
+#include <QBuffer>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QThread>
+
+#include <cstdio>
+#include <functional>
+#include <memory>
+
+namespace {
+
+using namespace frontend;
+
+int g_checks = 0;
+int g_failures = 0;
+
+#define CHECK(condition)                                                     \
+    do {                                                                     \
+        ++g_checks;                                                          \
+        if (!(condition)) {                                                  \
+            ++g_failures;                                                    \
+            std::printf("FAIL %s:%d: %s\n", __func__, __LINE__, #condition); \
+        }                                                                    \
+    } while (0)
+
+bool waitFor(const std::function<bool()> &done, int timeout_ms = 5000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done() && timer.elapsed() < timeout_ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 10);
+        QThread::msleep(1);
+    }
+    return done();
+}
+
+void runFor(int ms)
+{
+    waitFor([]() { return false; }, ms);
+}
+
+void write(const QString &path, const QByteArray &data, bool executable = false)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    CHECK(file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(data) == data.size());
+    file.close();
+    if (executable) {
+        file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+}
+
+QString readText(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+}
+
+AppStatus parse(const QByteArray &json)
+{
+    AppStatus status;
+    QString error;
+    CHECK(AppStatus::parse(json, &status, &error));
+    return status;
+}
+
+// ---------- 数据解析 ----------
+
+void testStatus()
+{
+    const struct {
+        const char *json;
+        Phase phase;
+    } cases[] = {
+        {R"({"state":"stopped","startup_state":"stopped"})", Phase::Idle},
+        {R"({"state":"idle"})", Phase::Idle},
+        {R"({"state":"starting","startup_state":"starting"})", Phase::Starting},
+        {R"({"state":"starting","startup_state":"encoder_ready"})", Phase::Starting},
+        {R"({"state":"running","startup_state":"capturing","recording_active":true})", Phase::Recording},
+        {R"({"state":"running","startup_state":"stopping","recording_active":true})", Phase::Stopping},
+        {R"({"state":"stopping","startup_state":"capturing","recording_active":true})", Phase::Stopping},
+        // 停止后残留的标记不能让界面继续显示录像中
+        {R"({"state":"stopped","startup_state":"capturing","recording_active":true})", Phase::Idle},
+        {R"({"state":"error","startup_state":"failed","recording_active":true})", Phase::Error},
+        {R"({"state":"something"})", Phase::Error},
+        {R"({})", Phase::Error},
+    };
+    for (const auto &item : cases) {
+        const AppStatus status = parse(item.json);
+        CHECK(status.phase == item.phase);
+        CHECK((status.phase == Phase::Error) == !status.error_message.isEmpty());
+    }
+
+    const AppStatus status = parse(R"({"state":"running","disk_free_bytes":64424509440,"actual_capture_fps":29.97,"preview_url":null})");
+    CHECK(status.disk_free_bytes == 64424509440LL);
+    CHECK(qAbs(status.capture_fps - 29.97) < 0.001);
+    CHECK(status.preview_url.isEmpty());
+
+    AppStatus kept = status;
+    QString error;
+    for (const char *bad : {"", "{\"state\":", "[1]", "null"}) {
+        error.clear();
+        CHECK(!AppStatus::parse(bad, &kept, &error));
+        CHECK(kept.phase == Phase::Recording && !error.isEmpty());
+    }
+}
+
+void testProfiles()
+{
+    QTemporaryDir dir;
+    const QString list = dir.filePath("profiles.json");
+    const QString selected = dir.filePath("runtime/selected.json");
+
+    RecordProfiles profiles;
+    profiles.load(list, selected);  // 文件不存在
+    CHECK(profiles.all().size() == 2 && profiles.selected().id == "1080p30");
+
+    write(list, R"({"default_profile":"b","profiles":[
+        {"id":"a","name":"甲","video_width":1280,"video_height":720,"video_fps":30,"gop":60},
+        {"id":"x","video_width":10,"video_height":10,"video_fps":30,"enabled":false},
+        {"id":"y","video_width":0,"video_height":10,"video_fps":30},
+        {"id":"b","video_width":1920,"video_height":1080,"video_fps":30,"pixfmt":"NV12","video_bitrate_kbps":8000,"notes":"保留"}]})");
+    profiles.load(list, selected);
+    CHECK(profiles.all().size() == 2);
+    CHECK(profiles.selected().id == "b" && profiles.selected().name == "b");
+    CHECK(profiles.selected().videoText() == "1920x1080@30");
+    CHECK(profiles.selected().environment().contains("RECORD_APP_VIDEO_BITRATE_KBPS=8000"));
+    CHECK(profiles.selected().environment().filter("RECORD_APP_VIDEO_GOP").isEmpty());
+
+    CHECK(!profiles.select(-1) && !profiles.select(2));
+    CHECK(profiles.select(0));
+    CHECK(readText(selected).contains("\"a\""));
+    RecordProfiles again;
+    again.load(list, selected);
+    CHECK(again.selected().id == "a" && again.selected().environment().contains("RECORD_APP_VIDEO_GOP=60"));
+
+    write(selected, R"({"id":"deleted"})");  // 选中的配置后来被删掉
+    again.load(list, selected);
+    CHECK(again.selected().id == "b");
+
+    write(dir.filePath("file"), "x");  // 目录建不出来，保存失败
+    again.load(list, dir.filePath("file/selected.json"));
+    CHECK(!again.select(0) && again.selected().id == "b");
+}
+
+void testAiSummary()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ai.jsonl");
+    AiSummary summary;
+    summary.update(path);
+    CHECK(summary.text().contains("暂无结果"));
+
+    write(path, "{\"detections\":[]}\n");
+    summary.update(path);
+    CHECK(summary.text() == "暂无目标");
+
+    // 最后一行还没写完，不能算进去；坏行跳过
+    const QByteArray car = R"({"detections":[{"label":"car","score":0.5}]})";
+    const QByteArray person = R"({"detections":[{"label":"person","score":0.876}]})";
+    write(path, "bad\n" + car + "\n" + person.left(30));
+    summary.update(path);
+    CHECK(summary.text() == "检测到目标，最近 car 0.50");
+    write(path, "bad\n" + car + "\n" + person + "\n");
+    summary.update(path);
+    CHECK(summary.text() == "检测到人员，最近 person 0.88");
+
+    // 只看末尾：很早以前的人员不影响当前结果
+    write(path, person + "\n" + (car + "\n").repeated(20000));
+    summary.update(path);
+    CHECK(summary.text() == "检测到目标，最近 car 0.50");
+}
+
+QByteArray jpeg(int width, int height)
+{
+    QImage image(width, height, QImage::Format_RGB32);
+    image.fill(Qt::darkGreen);
+    QByteArray data;
+    QBuffer buffer(&data);
+    buffer.open(QIODevice::WriteOnly);
+    CHECK(image.save(&buffer, "JPEG"));
+    return data;
+}
+
+// 与 MjpegServer 发送的格式相同
+QByteArray part(const QByteArray &body)
+{
+    return "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body + "\r\n";
+}
+
+void testParser()
+{
+    const QByteArray stream = part("first") + part("se\r\n\r\ncond");
+    for (int split = 0; split <= stream.size(); ++split) {
+        MjpegParser parser;
+        CHECK(parser.feed(stream.left(split)) && parser.feed(stream.mid(split)));
+        CHECK(parser.takeLatest() == "se\r\n\r\ncond" && parser.takeLatest().isEmpty());
+    }
+    MjpegParser bytes;
+    QList<QByteArray> frames;
+    for (const char c : stream) {
+        CHECK(bytes.feed(QByteArray(1, c)));
+        const QByteArray frame = bytes.takeLatest();
+        if (!frame.isEmpty()) {
+            frames << frame;
+        }
+    }
+    CHECK(frames.size() == 2 && frames.first() == "first");
+
+    for (const QByteArray &bad : {QByteArray("--frame\r\nContent-Type: image/jpeg\r\n\r\n"), QByteArray("Content-Length: -5\r\n\r\n"),
+                                  QByteArray("Content-Length: 99999999999\r\n\r\n"), QByteArray("Content-Length: 20000000\r\n\r\n"),
+                                  QByteArray(5000, 'x')}) {
+        MjpegParser parser;
+        CHECK(!parser.feed(bad));
+    }
+}
+
+// ---------- 预览接收 ----------
+
+class FakeStream {
+public:
+    explicit FakeStream(quint16 port = 0)
+    {
+        CHECK(server_.listen(QHostAddress::LocalHost, port));
+        QObject::connect(&server_, &QTcpServer::newConnection, [this]() {
+            socket_ = server_.nextPendingConnection();
+            ++connections;
+            socket_->write("HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n");
+            if (send_frame) {
+                socket_->write(part(jpeg(64, 36)));
+            }
+        });
+    }
+    void send(const QByteArray &data) { socket_->write(data); }
+    void drop() { socket_->disconnectFromHost(); }
+    quint16 port() const { return server_.serverPort(); }
+    QUrl url() const { return QUrl(QStringLiteral("http://127.0.0.1:%1/stream.mjpg").arg(port())); }
+
+    int connections = 0;
+    bool send_frame = true;
+
+private:
+    QTcpServer server_;
+    QTcpSocket *socket_ = nullptr;
+};
+
+void testMjpegClient()
+{
+    FakeStream server;
+    MjpegClient client;
+    int frames = 0;
+    int stops = 0;
+    int failures = 0;
+    QSize size;
+    QObject::connect(&client, &MjpegClient::frameReady, [&](const QImage &image) { ++frames; size = image.size(); });
+    QObject::connect(&client, &MjpegClient::stopped, [&]() { ++stops; });
+    QObject::connect(&client, &MjpegClient::connectFailed, [&](int count) { failures = count; });
+
+    client.setUrl(server.url());
+    CHECK(waitFor([&]() { return frames == 1; }));
+    CHECK(size == QSize(64, 36) && client.playing());
+    client.setUrl(server.url());  // 同一个地址不重新连接
+    server.send(part("not a jpeg"));
+    server.send(part(jpeg(32, 18)));
+    CHECK(waitFor([&]() { return size == QSize(32, 18); }));
+    CHECK(server.connections == 1 && stops == 0);
+
+    server.drop();
+    CHECK(waitFor([&]() { return stops == 1; }));
+    CHECK(!client.playing() && failures == 1);
+    CHECK(waitFor([&]() { return server.connections == 2 && client.playing(); }));
+
+    server.send("garbage without header" + QByteArray(5000, 'x'));  // 格式错误也重新连接
+    CHECK(waitFor([&]() { return server.connections == 3 && client.playing(); }));
+
+    server.send_frame = false;  // 连得上但一直没有画面
+    server.drop();
+    CHECK(waitFor([&]() { return server.connections == 4; }));
+    CHECK(waitFor([&]() { return server.connections == 5; }, 8000));
+    CHECK(failures == 2);
+
+    const int before = server.connections;
+    client.setUrl(QUrl());
+    runFor(1500);
+    CHECK(server.connections == before && !client.playing());
+}
+
+// ---------- 脚本执行 ----------
+
+void testScriptRunner()
+{
+    QTemporaryDir dir;
+    const QString script = dir.filePath("s.sh");
+    write(script, "#!/bin/bash\necho \"$1 begin $EXTRA\" >> \"$0.log\"\ncase $1 in slow) sleep 0.3;; hang) exec sleep 30;; bad) echo reason; exit 3;; esac\necho \"$1 end\" >> \"$0.log\"\n", true);
+
+    ScriptRunner runner;
+    QStringList results;
+    const auto add = [&](const QString &path, const QString &argument, int timeout_ms = 5000) {
+        ScriptCommand command;
+        command.script = path;
+        command.argument = argument;
+        command.environment = QStringList{"EXTRA=a=b"};
+        command.timeout_ms = timeout_ms;
+        command.done = [&results, argument](bool ok, const QString &message) { results << argument + (ok ? ":ok:" : ":fail:") + message; };
+        runner.enqueue(command);
+    };
+    QElapsedTimer timer;
+    timer.start();
+    add(script, "slow");
+    add(script, "bad");
+    add(dir.filePath("missing.sh"), "none");
+    add(script, "hang", 300);
+    add(script, "last");
+    CHECK(timer.elapsed() < 200);  // 加入队列不等待
+    CHECK(waitFor([&]() { return results.size() == 5; }));
+    CHECK(results.value(0) == "slow:ok:" && results.value(1) == "bad:fail:reason");
+    CHECK(results.value(2).startsWith("none:fail:") && results.value(3).startsWith("hang:fail:") && results.value(4) == "last:ok:");
+    CHECK(readText(script + ".log") == "slow begin a=b\nslow end\nbad begin a=b\nhang begin a=b\nlast begin a=b\nlast end\n");
+    CHECK(waitFor([&]() { return !runner.busy(); }));
+
+    // 退出：排队的也做完，但不再回调
+    add(script, "slow");
+    add(script, "tail");
+    runner.drain(5000);
+    CHECK(readText(script + ".log").endsWith("slow begin a=b\nslow end\ntail begin a=b\ntail end\n"));
+    CHECK(results.size() == 5 && !runner.busy());
+    add(script, "hang");
+    timer.start();
+    runner.drain(200);
+    CHECK(timer.elapsed() < 1500 && !runner.busy());
+}
+
+// ---------- 整个流程 ----------
+
+// 一个假的项目目录：脚本把每次调用记到 calls，并像真实脚本一样改写状态文件
+class FakeProject {
+public:
+    FakeProject()
+    {
+        const QByteArray log = "#!/bin/bash\nR=\"$RECORD_APP_ROOT\"\n";
+        write(path("scripts/record_app_control.sh"),
+              log + "echo \"record $1\" >> \"$R/calls\"\n[ \"$1\" = start ] && env | grep ^RECORD_APP_ | sort > \"$R/start_env\"\n"
+                    "sleep 0.4\n[ -f \"$R/fail_$1\" ] && { echo \"原因 $1\"; exit 1; }\n"
+                    "[ -f \"$R/after_$1\" ] && cp \"$R/after_$1\" \"$RECORD_APP_STATUS_PATH\"\necho \"record $1 done\" >> \"$R/calls\"\n",
+              true);
+        write(path("scripts/preview_only_control.sh"),
+              log + "echo \"preview $1\" >> \"$R/calls\"\n[ -f \"$R/fail_preview\" ] && { echo 没有摄像头; exit 1; }\nsleep 0.1\necho \"preview $1 done\" >> \"$R/calls\"\n", true);
+        after("start", R"({"state":"running","startup_state":"capturing","recording_active":true,"recording_elapsed_ms":3661000,
+            "preview_url":"http://0.0.0.0:18080/stream.mjpg","rtsp_status":"unavailable","ai_status":"disabled","audio_status":"ok",
+            "record_profile":"720p30","actual_capture_width":1280,"actual_capture_height":720,"actual_capture_fps":29.97})");
+        after("stop", R"({"state":"stopped","startup_state":"stopped","last_record_result":"stopped","last_record_path":"/x/a.mp4","last_record_size_bytes":1048576})");
+        config.root = dir_.path();
+        config.status_path = path("status.json");
+        config.poll_ms = 50;
+        config.preview_retry_ms = 300;
+        config.stale_ms = 60000;
+    }
+
+    QString path(const QString &name) const { return dir_.filePath(name); }
+    void after(const QString &command, const QByteArray &json) const { write(path("after_" + command), json); }
+    QStringList calls() const {
+        QStringList lines = readText(path("calls")).split('\n');
+        lines.removeAll(QString());
+        return lines;
+    }
+    void clearCalls() const { QFile::remove(path("calls")); }
+
+    ControllerConfig config;
+
+private:
+    QTemporaryDir dir_;
+};
+
+void testRecordFlow()
+{
+    FakeProject project;
+    RecorderController controller(project.config);
+    int changes = 0;
+    QObject::connect(&controller, &RecorderController::changed, [&]() { ++changes; });
+    controller.begin();
+    CHECK(controller.phase() == Phase::Idle && controller.canStart() && !controller.canStop());
+    CHECK(waitFor([&]() { return !controller.previewUrl().isEmpty(); }));
+    CHECK(controller.previewUrl() == QUrl("http://127.0.0.1:8081/stream.mjpg"));
+    CHECK(controller.selectProfile(1));
+    CHECK(waitFor([&]() { return project.calls().size() == 6; }));
+    CHECK(project.calls().mid(2) == QStringList({"preview stop", "preview stop done", "preview start", "preview start done"}));
+
+    project.clearCalls();
+    QElapsedTimer timer;
+    timer.start();
+    controller.start();
+    controller.start();  // 连续点两次只执行一次
+    CHECK(timer.elapsed() < 200);
+    CHECK(controller.phase() == Phase::Starting && !controller.canStart() && !controller.canStop());
+    CHECK(controller.previewUrl().isEmpty());
+    CHECK(!controller.selectProfile(0));
+    changes = 0;
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Recording; }));
+    CHECK(changes >= 4);  // 脚本执行期间界面仍在刷新
+    CHECK(project.calls() == QStringList({"preview stop", "preview stop done", "record start", "record start done"}));
+    const QStringList env = readText(project.path("start_env")).split('\n');
+    CHECK(env.contains("RECORD_APP_RECORD_MODE=manual") && env.contains("RECORD_APP_RECORD_PROFILE=720p30"));
+    CHECK(env.contains("RECORD_APP_VIDEO_WIDTH=1280") && env.contains("RECORD_APP_PREVIEW_PORT=8080"));
+    CHECK(env.contains("RECORD_APP_STATUS_PATH=" + project.config.status_path));
+    CHECK(env.filter("RECORD_APP_LIVE_MUX_OUTPUT=" + project.path("media/test_output/record_app_gui_manual_")).size() == 1);
+    CHECK(controller.previewUrl() == QUrl("http://127.0.0.1:18080/stream.mjpg"));
+    CHECK(controller.canStop() && controller.message().isEmpty());
+    runFor(300);
+    CHECK(project.calls().size() == 4);  // 录像期间不能启动空闲预览
+
+    controller.refresh();
+    CHECK(controller.phase() == Phase::Recording && !controller.previewUrl().isEmpty());  // 刷新不影响预览
+    controller.stop();
+    CHECK(controller.phase() == Phase::Stopping && !controller.canStop());
+    CHECK(waitFor([&]() { return project.calls().contains("record status done"); }));
+    runFor(150);
+    CHECK(controller.phase() == Phase::Stopping);  // 刷新状态先结束，不影响“正在保存”
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Idle; }));
+    CHECK(controller.status().last_path == "/x/a.mp4");
+    CHECK(waitFor([&]() { return !controller.previewUrl().isEmpty(); }));
+    CHECK(project.calls().contains("record stop done") && project.calls().value(project.calls().size() - 1) == "preview start done");
+
+    // 空闲预览断开后自动重新启动
+    project.clearCalls();
+    controller.idlePreviewLost();
+    CHECK(controller.previewUrl().isEmpty());
+    CHECK(waitFor([&]() { return !controller.previewUrl().isEmpty(); }));
+    controller.shutdown();
+    CHECK(waitFor([&]() { return project.calls().value(project.calls().size() - 1) == "preview stop done"; }));
+}
+
+void testFailures()
+{
+    FakeProject project;
+    write(project.path("fail_preview"), "");
+    write(project.path("fail_start"), "");
+    RecorderController controller(project.config);
+    controller.begin();
+    CHECK(waitFor([&]() { return controller.message().contains("没有摄像头"); }));
+    CHECK(controller.canStart() && controller.previewUrl().isEmpty());
+    runFor(500);
+    CHECK(project.calls().size() >= 2 && project.calls().size() <= 4);  // 按间隔重试，不是每次轮询都试
+
+    controller.start();
+    CHECK(waitFor([&]() { return controller.message().contains("开始录像失败：原因 start"); }));
+    CHECK(controller.canStart());
+
+    // 状态文件短暂读不到时保持原状态，持续读不到才报告；此时不能开始，但可以停止
+    QFile::remove(project.path("fail_start"));
+    controller.start();
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Recording; }));
+    write(project.config.status_path, "{\"state\":");
+    runFor(100);
+    CHECK(controller.phase() == Phase::Recording);
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Unreadable; }));
+    CHECK(!controller.canStart() && controller.canStop() && controller.message().contains("读不到录像状态"));
+    QFile::remove(project.config.status_path);
+    runFor(200);
+    CHECK(controller.phase() == Phase::Unreadable);
+    controller.stop();
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Idle; }));
+
+    // 停止失败时录像还在，要能再次停止
+    controller.start();
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Recording; }));
+    write(project.path("fail_stop"), "");
+    controller.stop();
+    CHECK(waitFor([&]() { return controller.message().contains("停止录像失败"); }));
+    CHECK(controller.phase() == Phase::Recording && controller.canStop());
+}
+
+// 录像程序异常退出后状态文件停在“录像中”，由脚本检查并改正
+void testStaleStatus()
+{
+    FakeProject project;
+    project.config.stale_ms = 400;
+    write(project.config.status_path, R"({"state":"running","recording_active":true})");
+    project.after("status", R"({"state":"stopped","last_record_result":"failed","last_record_message":"录像结束但未发现输出文件"})");
+    RecorderController controller(project.config);
+    controller.begin();
+    CHECK(controller.phase() == Phase::Recording);
+    runFor(200);
+    CHECK(project.calls().isEmpty());
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Idle; }));
+    CHECK(controller.message() == "录像结束但未发现输出文件");
+    CHECK(project.calls().count("record status") == 1);
+}
+
+// 用户点了停止马上退出：停止必须执行完
+void testShutdownWhileStopping()
+{
+    FakeProject project;
+    write(project.config.status_path, R"({"state":"running","recording_active":true})");
+    {
+        RecorderController controller(project.config);
+        controller.begin();
+        controller.refresh();
+        controller.stop();
+        controller.shutdown();
+    }
+    CHECK(project.calls() == QStringList({"record status", "record status done", "record stop", "record stop done"}));
+}
+
+// ---------- 界面 ----------
+
+QString textOf(const MainWindow &window, const char *name)
+{
+    const auto *label = window.findChild<QLabel *>(name);
+    return label ? label->text() : QStringLiteral("<没有这个控件>");
+}
+
+void click(const MainWindow &window, const char *name)
+{
+    auto *button = window.findChild<QPushButton *>(name);
+    CHECK(button && button->isEnabled());
+    if (button) {
+        button->click();
+    }
+}
+
+bool enabled(const MainWindow &window, const char *name)
+{
+    return window.findChild<QPushButton *>(name)->isEnabled();
+}
+
+void testWindow()
+{
+    FakeStream recording_stream(18080);
+    FakeProject project;
+    MainWindow window(project.config);
+    window.resize(1024, 600);
+    window.show();
+    CHECK(window.size() == QSize(1024, 600));  // 内容没有把窗口撑大
+    CHECK(textOf(window, "state") == "空闲" && textOf(window, "profile") == "1080p30");
+    CHECK(textOf(window, "stream") == "未推流" && textOf(window, "duration") == "--:--:--");
+    CHECK(enabled(window, "start") && !enabled(window, "stop"));
+
+    click(window, "openProfiles");
+    window.findChild<QListWidget *>()->setCurrentRow(1);
+    click(window, "cancelProfile");
+    CHECK(textOf(window, "profile") == "1080p30");
+    click(window, "openProfiles");
+    window.findChild<QListWidget *>()->setCurrentRow(1);
+    click(window, "applyProfile");
+    CHECK(textOf(window, "profile") == "720p30" && textOf(window, "video") == "1280x720@30");
+
+    click(window, "start");
+    CHECK(textOf(window, "state") == "启动中" && !enabled(window, "start") && !enabled(window, "openProfiles"));
+    CHECK(waitFor([&]() { return textOf(window, "previewState") == "正常"; }));
+    CHECK(textOf(window, "state") == "录像中" && textOf(window, "duration") == "01:01:01");
+    CHECK(textOf(window, "stream") == "推流中断" && textOf(window, "audio") == "正常" && textOf(window, "ai") == "关闭");
+    CHECK(textOf(window, "capture") == "1280x720@29.97" && textOf(window, "live") == "● 录像");
+    CHECK(window.findChild<QLabel *>("message")->isHidden());
+
+    click(window, "stop");
+    CHECK(textOf(window, "state") == "正在保存");
+    CHECK(waitFor([&]() { return textOf(window, "state") == "空闲"; }));
+    CHECK(textOf(window, "lastRecord").contains("1.0 MB") && textOf(window, "lastRecord").contains("a.mp4"));
+    CHECK(waitFor([&]() { return project.calls().value(project.calls().size() - 1) == "preview start done"; }));
+    // 8081 上没有预览服务：连不上几次后重新启动空闲预览
+    const int starts = project.calls().count("preview start");
+    CHECK(waitFor([&]() { return project.calls().count("preview start") > starts; }, 8000));
+
+    project.clearCalls();
+    click(window, "quit");
+    CHECK(!window.isVisible());
+    CHECK(waitFor([&]() { return project.calls().contains("preview stop done"); }));
+    CHECK(!project.calls().contains("record stop"));
+}
+
+void testMockWindow(const QString &screenshots)
+{
+    ControllerConfig config;
+    config.root = QDir::currentPath();
+    config.status_path = "tests/fixtures/record_app_status_recording.json";
+    config.mock = true;
+    MainWindow window(config);
+    window.resize(1024, 600);
+    window.show();
+    const auto shot = [&](const QString &name) {
+        QCoreApplication::processEvents();
+        if (!screenshots.isEmpty()) {
+            CHECK(window.grab().save(screenshots + "/" + name + ".jpg", "JPEG", 92));
+        }
+    };
+    CHECK(textOf(window, "state") == "录像中" && textOf(window, "duration") == "00:03:04");
+    CHECK(!enabled(window, "start") && enabled(window, "stop"));
+    shot("recording");
+    click(window, "stop");
+    CHECK(textOf(window, "state") == "空闲" && textOf(window, "lastRecord").contains("176.0 MB"));
+    shot("idle");
+    click(window, "openProfiles");
+    shot("profiles");
+    click(window, "cancelProfile");
+    click(window, "start");
+    CHECK(textOf(window, "state") == "录像中");
+}
+
+}  // namespace
+
+// 用法：test_frontend [测试名] [截图目录]，不带参数时运行全部
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    const QString only = app.arguments().value(1);
+    const QString screenshots = app.arguments().value(2);
+    const struct {
+        const char *name;
+        std::function<void()> run;
+    } tests[] = {
+        {"status", testStatus},
+        {"profiles", testProfiles},
+        {"ai", testAiSummary},
+        {"parser", testParser},
+        {"mjpeg", testMjpegClient},
+        {"script", testScriptRunner},
+        {"flow", testRecordFlow},
+        {"failures", testFailures},
+        {"stale", testStaleStatus},
+        {"shutdown", testShutdownWhileStopping},
+        {"window", testWindow},
+        {"mock", [&]() { testMockWindow(screenshots); }},
+    };
+    for (const auto &test : tests) {
+        if (only.isEmpty() || only == test.name) {
+            test.run();
+        }
+    }
+    std::printf("test_frontend: %d checks, %d failures\n", g_checks, g_failures);
+    return g_checks > 0 && g_failures == 0 ? 0 : 1;
+}

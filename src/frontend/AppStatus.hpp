@@ -1,0 +1,55 @@
+#ifndef RECORD_DEVICE_APP_FRONTEND_APP_STATUS_HPP
+#define RECORD_DEVICE_APP_FRONTEND_APP_STATUS_HPP
+
+#include <QByteArray>
+#include <QString>
+
+namespace frontend {
+
+// 界面关心的录像阶段，由状态文件里的 state、startup_state、recording_active 三个字段推出
+enum class Phase {
+    Idle,
+    Starting,
+    Recording,
+    Stopping,
+    Error,
+    Unreadable,  // 状态文件连续读取失败，不知道是否在录像
+};
+
+QString phaseText(Phase phase);
+
+// 后端状态文件中界面用到的部分
+struct AppStatus {
+    Phase phase = Phase::Idle;
+    QString startup_state;
+    QString preview_url;
+    QString preview_status;
+    QString rtsp_status;
+    QString ai_status;
+    QString ai_result_path;
+    QString camera_status;
+    QString audio_status;
+    QString error_message;
+    QString record_profile;
+    QString fps_warning;
+    int video_width = 0;
+    int video_height = 0;
+    int video_fps = 0;
+    int capture_width = 0;
+    int capture_height = 0;
+    double capture_fps = 0.0;
+    double temperature_c = 0.0;
+    qint64 disk_free_bytes = 0;
+    qint64 elapsed_ms = 0;
+    QString last_result;
+    QString last_path;
+    QString last_message;
+    qint64 last_size_bytes = 0;
+
+    // 解析失败时返回 false，不修改 status
+    static bool parse(const QByteArray &json, AppStatus *status, QString *error);
+};
+
+}  // namespace frontend
+
+#endif

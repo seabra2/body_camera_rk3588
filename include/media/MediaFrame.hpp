@@ -1,0 +1,23 @@
+#ifndef RECORD_DEVICE_APP_MEDIA_MEDIA_FRAME_HPP
+#define RECORD_DEVICE_APP_MEDIA_MEDIA_FRAME_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+namespace media {
+
+struct MediaFrame {
+    void *data = nullptr;
+    std::size_t size = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t stride_y = 0;
+    std::uint32_t stride_uv = 0;
+    std::uint32_t format = 0;
+    std::int64_t pts_ms = 0;
+    std::uint64_t seq = 0;
+};
+
+}  // namespace media
+
+#endif

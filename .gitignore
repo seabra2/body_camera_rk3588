@@ -1,0 +1,35 @@
+# 编译产物
+/build*/
+*.o
+*.d
+
+# 录像、日志和运行状态
+/media/
+/logs/
+/runtime/
+
+# 临时文件和缓存
+*.swp
+*.tmp
+__pycache__/
+*.pyc
+
+# 编辑器
+.vscode/
+.idea/
+
+# Claude Code 个人设置
+CLAUDE.local.md
+.claude/settings.local.json
+
+# 只留在本地的资料
+/docs/local/
+
+# 内核模块和设备树编译产物
+*.ko
+*.mod
+*.mod.c
+*.symvers
+modules.order
+.*.cmd
+*.dtbo

@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# 控制脚本的测试。用假的 record_app、make、ldd、ffprobe 代替真实环境，每组测试使用自己的临时目录，同时运行。
+set -uo pipefail
+
+SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK_DIR="$(mktemp -d /tmp/test_scripts.XXXXXX)"
+unset "${!RECORD_APP_@}" VERIFY AUDIO_DEVICE
+export APPLY_REAL_CAMERA_IQ=0 PATH="$WORK_DIR/bin:$PATH"
+
+check() {
+  echo x >>"$ROOT/checks"
+  if ! eval "$1"; then
+    echo "FAIL ${BASH_SOURCE[1]}:${BASH_LINENO[0]}: $1"
+    echo x >>"$ROOT/failures"
+  fi
+}
+
+field() {
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "${2:-$STATUS}" "$1"
+}
+
+control() {
+  "$ROOT/scripts/record_app_control.sh" "$@" >"$ROOT/output" 2>&1
+}
+
+wait_until() {
+  for _ in {1..100}; do
+    eval "$1" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# ---------- 假的外部程序 ----------
+
+mkdir "$WORK_DIR/bin"
+cat >"$WORK_DIR/bin/make" <<'FAKE'
+#!/bin/sh
+echo "$*" >>"$ROOT/make_calls"
+sleep "${FAKE_BUILD_SECONDS:-0}"
+exit "${FAKE_MAKE_CODE:-0}"
+FAKE
+cat >"$WORK_DIR/bin/ldd" <<'FAKE'
+#!/bin/sh
+cat "$ROOT/linked_libs"
+FAKE
+# 内容以 GOOD 开头的文件才算完整的 MP4
+cat >"$WORK_DIR/bin/ffprobe" <<'FAKE'
+#!/usr/bin/env python3
+import sys
+if open(sys.argv[-1]).read().startswith("GOOD"):
+    print('{"streams": [{"codec_name": "h264", "width": 1920, "nb_frames": "300"}]}')
+else:
+    sys.exit("moov atom not found")
+FAKE
+cat >"$WORK_DIR/record_app" <<'FAKE'
+#!/usr/bin/env python3
+"""假的录像程序。FAKE_MODE：normal、crash（中途退出）、broken（文件不完整）、stubborn（收到 SIGTERM 才停）、nocapture（没有画面）"""
+import json
+import os
+import shutil
+import signal
+import sys
+import time
+
+mode = os.environ.get("FAKE_MODE", "normal")
+root = os.environ["ROOT"]
+output = os.environ.get("RECORD_APP_LIVE_MUX_OUTPUT", "")
+status_path = os.environ.get("RECORD_APP_STATUS_PATH", "")
+stop = []
+signal.signal(signal.SIGINT, lambda *_: mode == "stubborn" or stop.append(1))
+signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+shutil.copy(sys.argv[2], root + "/used.conf")
+json.dump({k: v for k, v in os.environ.items() if k.startswith("RECORD_APP_")}, open(root + "/used_env.json", "w"))
+
+
+def write(state, **extra):
+    if not status_path:
+        return
+    status = {"state": state, "startup_state": "capturing", "recording_active": state == "running", "last_record_result": "running",
+              "last_record_path": output, "temperature_c": 45.5, "record_profile": "p1", "encoder_input_frames": 300, **extra}
+    if mode != "nocapture":
+        status["capture_started_at"] = "2026-01-01T00:00:00+0800"
+    json.dump(status, open(status_path + ".tmp", "w"))
+    os.replace(status_path + ".tmp", status_path)
+
+
+write("running")
+frames = [line for line in open(sys.argv[2]) if line.startswith("FRAME_COUNT=")][-1].strip()
+endless = frames == "FRAME_COUNT=0" or "RECORD_APP_PREVIEW_ONLY" in os.environ
+deadline = time.time() + (60 if endless else 0.3)
+if mode in ("crash", "broken"):
+    deadline = time.time() + 1.5
+while not stop and time.time() < deadline:
+    time.sleep(0.02)
+if mode == "nocapture":
+    sys.exit(1)
+if output:
+    open(output, "w").write("BAD" if mode == "broken" else "GOOD video")
+if mode in ("crash", "broken"):
+    write("error", error_code="RECORD_APP_FAILED")
+    sys.exit(1)
+write("stopped")
+FAKE
+chmod +x "$WORK_DIR"/bin/* "$WORK_DIR/record_app"
+
+# 建一个和仓库结构相同的临时目录
+setup() {
+  export ROOT="$WORK_DIR/$1 目录"  # 路径中有空格和中文
+  mkdir -p "$ROOT/build/mpp-vendored/mpp" "$ROOT/media"
+  cp -r "$SOURCE_DIR/scripts" "$SOURCE_DIR/config" "$SOURCE_DIR/configs" "$ROOT/"
+  cp "$WORK_DIR/record_app" "$ROOT/build/"
+  touch "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" "$ROOT/camera" "$ROOT/checks" "$ROOT/failures"
+  echo "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" >"$ROOT/linked_libs"
+  export RECORD_APP_CAPTURE_DEVICE="$ROOT/camera" RECORD_APP_STOP_TIMEOUT_SEC=2
+  STATUS="$ROOT/media/test_output/record_app_status.json"
+}
+
+# ---------- 测试 ----------
+
+# 手动模式：开始、重复开始、查询、停止
+test_manual() {
+  local mp4="$ROOT/media/a.mp4"
+  export RECORD_APP_RECORD_MODE=manual RECORD_APP_LIVE_MUX_OUTPUT="$mp4" RECORD_APP_VIDEO_BITRATE_KBPS=8000
+  export RECORD_APP_VIDEO_WIDTH=1280 RECORD_APP_PREVIEW_ENABLE=1
+  check 'control start'
+  check 'wait_until "[[ \$(field state) == running ]]"'
+  check 'grep -q "^FRAME_COUNT=0$" "$ROOT/used.conf"'
+  check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1280 ]]'
+  check '[[ "$(grep ^BITRATE= "$ROOT/used.conf" | tail -n 1)" == BITRATE=8000000 ]]'
+  check '[[ "$(grep ^PREVIEW_ENABLE= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_ENABLE=1 ]]'
+  check '[[ "$(field RECORD_APP_STARTED_AT_MS "$ROOT/used_env.json")" =~ ^[0-9]{13}$ ]]'
+
+  local pid
+  pid="$(cat "$ROOT/logs/record_app_control/record_app.pid")"
+  check 'control start && grep -q "already running pid=$pid" "$ROOT/output"'
+  check '[[ "$(field state)" == running ]]'  # 重复开始不能改动正在录像的状态
+  check 'control status && grep -q "running pid=$pid" "$ROOT/output"'
+  check '[[ "$(field state)" == running ]]'
+
+  check 'control stop && ! grep -q SIGTERM "$ROOT/output"'
+  check '! kill -0 "$pid" 2>/dev/null'
+  check '[[ "$(field state)" == stopped && "$(field last_record_result)" == stopped ]]'
+  check '[[ "$(field recording_active)" == False && "$(field last_record_path)" == "$mp4" ]]'
+  check '[[ "$(field last_record_size_bytes)" == 10 && "$(field error_message)" == "" ]]'
+  check '[[ "$(field temperature_c)" == 45.5 && "$(field camera_status)" == ok ]]'
+  check '(($(field disk_free_bytes) > 0))'
+  local info="$ROOT/media/a.json"
+  check '[[ "$(field result "$info")" == stopped && "$(field record_profile "$info")" == p1 ]]'
+  check '[[ "$(field encoder_input_frames "$info")" == 300 && "$(field output_nb_frames "$info")" == 300 ]]'
+  check '[[ "$(field video_bitrate_kbps "$info")" == 8000 ]]'
+
+  check 'control stop && grep -q "not running" "$ROOT/output"'  # 重复停止不改变结果
+  check '[[ "$(field last_record_result)" == stopped ]]'
+  check 'control status && [[ "$(field last_record_result)" == stopped ]]'
+}
+
+# 定时录像：自己结束，不需要停止命令
+test_duration() {
+  check 'control start osd 7'
+  check 'wait_until "[[ \$(field last_record_result) == completed ]]"'
+  check '[[ "$(field state)" == stopped ]]'
+  check 'grep -q "^FRAME_COUNT=210$" "$ROOT/used.conf" && grep -q "^OSD_ENABLE=1$" "$ROOT/used.conf"'
+  check '[[ "$(field last_record_path)" == "$ROOT/media/test_output/real_camera_video_camera0_osd_7s_record_app_live_mux.mp4" ]]'
+  check '[[ "$(cat "$ROOT/make_calls")" == "-C $ROOT record_app" ]]'
+}
+
+# 录像程序中途退出：能播放的部分要保留，并报告错误
+test_crash() {
+  export FAKE_MODE=crash
+  check 'control start'
+  check 'wait_until "[[ \$(field last_record_result) == failed ]]"'
+  check '[[ "$(field state)" == error && "$(field last_record_message)" == *已录到的部分已保存* ]]'
+  check '[[ "$(field error_code)" == RECORD_APP_FAILED && "$(field error_message)" == *"$ROOT/logs/"* ]]'
+  check '[[ "$(field last_record_size_bytes)" == 10 ]]'
+
+  export FAKE_MODE=broken
+  check 'control start'
+  check 'wait_until "[[ \$(field last_record_result) == failed ]]"'
+  check '[[ "$(field last_record_message)" == *没有可用的录像文件* ]]'
+
+  check 'RECORD_APP_RECORD_MODE=manual control start && wait_until "[[ \$(field state) == running ]]" && control stop'
+  check '[[ "$(field state)" == error && "$(field last_record_result)" == failed ]]'  # 用户停止时文件也可能不完整
+
+  export FAKE_MODE=normal  # 出错之后还能重新开始，错误要清掉
+  check 'control start && wait_until "[[ \$(field last_record_result) == completed ]]"'
+  check '[[ "$(field state)" == stopped && "$(field error_code)" == "" && "$(field error_message)" == "" ]]'
+}
+
+# 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
+test_start_failure() {
+  local old="$ROOT/media/old.mp4"
+  echo "GOOD old" >"$old"
+  export RECORD_APP_LIVE_MUX_OUTPUT="$old"
+  check '! RECORD_APP_CAPTURE_DEVICE=/dev/nonexistent control start'
+  check 'grep -q "capture device not found: /dev/nonexistent" "$ROOT/output"'
+  check '[[ "$(field state)" == error && "$(field last_record_result)" == failed && "$(field last_record_size_bytes)" == 0 ]]'
+  check '! FAKE_MAKE_CODE=2 control start && [[ "$(field state)" == error && "$(field last_record_size_bytes)" == 0 ]]'
+  check '[[ "$(cat "$old")" == "GOOD old" ]]'  # 没有开始录，旧文件还在
+  check '! RECORD_APP_RECORD_MODE=forever control start && ! control start base 0 && ! control start 4k 10'
+  check '! control unknown'
+}
+
+# 不响应第一次停止时再发 SIGTERM，仍然保存文件
+test_stubborn() {
+  export FAKE_MODE=stubborn RECORD_APP_RECORD_MODE=manual
+  check 'control start && wait_until "[[ \$(field state) == running ]]"'
+  check 'control stop && grep -q "sending SIGTERM" "$ROOT/output"'
+  check '[[ "$(field last_record_result)" == stopped && "$(field last_record_size_bytes)" == 10 ]]'
+}
+
+# 还在编译或等画面时停止：不算录像失败
+test_stop_before_capture() {
+  export RECORD_APP_RECORD_MODE=manual
+  check 'FAKE_BUILD_SECONDS=30 control start && [[ "$(field state)" == starting ]]'
+  check 'control stop'
+  check '[[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
+  check 'FAKE_MODE=nocapture control start && control stop'
+  check '[[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
+}
+
+# 监护进程没来得及收尾，例如断电：下一次查询时改正状态
+test_recover() {
+  export RECORD_APP_RECORD_MODE=manual
+  local control_dir="$ROOT/logs/record_app_control" pid
+  check 'control start && wait_until "[[ \$(field state) == running ]]"'
+  pid="$(cat "$control_dir/record_app.pid")"
+  kill -KILL -- "-$pid"
+  sleep 0.2
+  check '[[ "$(field state)" == running ]]'
+  check 'control status && [[ "$(field state)" == error && "$(field last_record_result)" == failed ]]'
+
+  # 重启后进程号被别的程序占用：不能当成正在录像，更不能去停它
+  setsid sleep 60 &
+  pid="$!"
+  echo "$pid" >"$control_dir/record_app.pid"
+  check 'control stop && grep -q "not running" "$ROOT/output" && kill -0 "$pid"'
+  kill "$pid"
+
+  echo '{"state": "runn' >"$STATUS"  # 状态文件损坏
+  check 'control status && [[ "$(field state)" == stopped ]]'
+  rm "$STATUS"
+  check 'control status && [[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
+}
+
+# 链接的库不对时重新编译；直接运行脚本时校验录像文件
+test_run_script() {
+  local run="$ROOT/scripts/run_record_app_live_mux.sh"
+  echo "/usr/lib/librockchip_mpp.so.1" >"$ROOT/linked_libs"
+  printf '#!/bin/sh\necho "$*" >"$ROOT/ffmpeg_call"\n' >"$ROOT/ffmpeg" && chmod +x "$ROOT/ffmpeg"
+  check 'PATH="$ROOT:$PATH" "$run" base 1 >"$ROOT/output" 2>&1'
+  check '[[ "$(tail -n 1 "$ROOT/make_calls")" == "-B -C $ROOT record_app" ]]'
+  check 'grep -q "\.mp4 -f null -" "$ROOT/ffmpeg_call"'
+  check 'grep -q "final_mp4=$ROOT/media/test_output/real_camera_video_camera0_1s_record_app_live_mux.mp4" "$ROOT/output"'
+
+  # 之前没有启用 RGA 编译过，切换到缩放模式时要重新编译
+  echo "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" >"$ROOT/linked_libs"
+  check 'VERIFY=0 "$run" rga720 1 >"$ROOT/output" 2>&1'
+  check '[[ "$(tail -n 1 "$ROOT/make_calls")" == "-B -C $ROOT record_app USE_RGA=1" ]]'
+  # 启用 AI 但之前编译的程序不带 AI
+  check 'USE_RKNN_DETECTOR=1 VERIFY=0 "$run" base 1 >"$ROOT/output" 2>&1'
+  check '[[ "$(tail -n 1 "$ROOT/make_calls")" == "-B -C $ROOT record_app" ]]'
+  echo "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so /x/librknnrt.so" >"$ROOT/linked_libs"
+  check 'USE_RKNN_DETECTOR=1 VERIFY=0 "$run" base 1 >"$ROOT/output" 2>&1'
+  check '[[ "$(tail -n 1 "$ROOT/make_calls")" == "-C $ROOT record_app" ]]'
+
+  # USB 摄像头：使用 MJPEG，并且不运行只适合 MIPI 摄像头的参数脚本
+  check 'APPLY_REAL_CAMERA_IQ=1 VERIFY=0 "$run" usb 1 >"$ROOT/output" 2>&1'
+  check '[[ "$(grep ^PIXEL_FORMAT= "$ROOT/used.conf" | tail -n 1)" == PIXEL_FORMAT=MJPEG ]]'
+  check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1280 ]]'
+  check '! ls /tmp/record_app_live_mux.*.conf 2>/dev/null | xargs -r grep -l "$ROOT/camera" | grep .'  # 临时配置已删除
+}
+
+# 空闲预览
+test_preview() {
+  local preview="$ROOT/scripts/preview_only_control.sh" pid
+  check '"$preview" start >"$ROOT/output"'
+  pid="$(cat "$ROOT/runtime/preview_only.pid")"
+  check 'wait_until "[[ -s \"$ROOT/used_env.json\" ]]" && [[ "$(field RECORD_APP_PREVIEW_ONLY "$ROOT/used_env.json")" == 1 ]]'
+  check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1920 ]]'
+  check '[[ "$(grep ^PREVIEW_PORT= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_PORT=8081 ]]'
+  check '"$preview" start | grep -q "already running pid=$pid"'
+  check '"$preview" stop && ! kill -0 "$pid" 2>/dev/null && "$preview" stop'
+  check '"$preview" status | grep -q stopped'
+
+  echo '{"id": "x", "video_width": 1280, "video_height": 720, "preview_width": 320, "preview_height": "bad"}' \
+    >"$ROOT/runtime/selected_record_profile.json"
+  check 'RECORD_APP_IDLE_PREVIEW_PORT=9000 "$preview" start >/dev/null && "$preview" stop >/dev/null'
+  check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1280 ]]'
+  check '[[ "$(grep ^PREVIEW_WIDTH= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_WIDTH=320 ]]'
+  check '[[ "$(grep ^PREVIEW_HEIGHT= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_HEIGHT=360 ]]'
+  check 'grep -q "^PREVIEW_PORT=9000$" "$ROOT/used.conf"'
+  rm "$ROOT/build/record_app"
+  check '! "$preview" start 2>/dev/null'
+}
+
+tests=(manual duration crash start_failure stubborn stop_before_capture recover run_script preview)
+for name in "${tests[@]}"; do
+  (setup "$name" && "test_$name") &
+done
+wait
+
+checks="$(cat "$WORK_DIR"/*/checks | wc -l)"
+failures="$(cat "$WORK_DIR"/*/failures | wc -l)"
+echo "test_scripts: checks=$checks failures=$failures"
+if ((failures > 0)); then
+  echo "result=fail，现场保留在 $WORK_DIR"
+  exit 1
+fi
+rm -r "$WORK_DIR"
+echo "result=pass"

@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# 编译并运行 record_app，录制一个有声 MP4。在前台运行，按 Ctrl+C 停止并保存。
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MODE="${1:-base}"
+DURATION="${2:-10}"
+RECORD_MODE="${RECORD_APP_RECORD_MODE:-duration}"
+VENDORED_LIB_DIR="$ROOT_DIR/build/mpp-vendored/mpp"
+
+say() {
+  echo "run_record_app_live_mux: $*"
+}
+
+fail() {
+  say "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat >&2 <<EOF_USAGE
+usage: $0 [base|osd|rga720|rga720-osd|usb] [seconds]
+
+  base        1080p30
+  osd         加水印
+  rga720      缩放到 720p
+  rga720-osd  缩放到 720p 并加水印
+  usb         USB 摄像头 720p30，用 RECORD_APP_CAPTURE_DEVICE 指定设备
+
+env（没有设置的项使用 config/ 中对应的配置）:
+  RECORD_APP_RECORD_MODE=duration|manual      manual 表示录到收到停止信号为止
+  RECORD_APP_LIVE_MUX_OUTPUT=<文件.mp4>
+  RECORD_APP_CAPTURE_DEVICE=/dev/video11
+  RECORD_APP_VIDEO_WIDTH、_HEIGHT、_FPS、_BITRATE_KBPS、_GOP、_PIXFMT
+  RECORD_APP_PREVIEW_ENABLE=1                 网页预览，另有 _BIND、_PORT、_WIDTH、_HEIGHT、_FPS
+  RECORD_APP_RTSP_URL=rtsp://host:8554/live   同时推流
+  RECORD_APP_DISABLE_AUDIO=1                  不录声音
+  AUDIO_DEVICE=plughw:CARD=rockchipes8388,DEV=0
+  APPLY_REAL_CAMERA_IQ=0                      不修改系统的摄像头参数
+  VERIFY=0                                    不校验录好的文件
+EOF_USAGE
+}
+
+case "$MODE" in
+  base) config="real_camera_video_camera0.conf" ;;
+  osd) config="real_camera_video_camera0_osd.conf" ;;
+  rga720) config="real_camera_video_camera0_rga_720p.conf" ;;
+  rga720-osd) config="real_camera_video_camera0_rga_720p_osd.conf" ;;
+  usb) config="usb_camera_720p.conf" ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac
+config="$ROOT_DIR/config/$config"
+[[ "$RECORD_MODE" == manual || "$RECORD_MODE" == duration ]] || fail "unsupported RECORD_APP_RECORD_MODE=$RECORD_MODE"
+[[ "$DURATION" =~ ^[1-9][0-9]*$ ]] || fail "duration must be a positive integer: $DURATION"
+
+# ---------- 生成本次使用的配置 ----------
+
+runtime_config="$(mktemp /tmp/record_app_live_mux.XXXXXX.conf)"
+trap 'rm -f "$runtime_config"' EXIT
+
+config_value() {
+  sed -n "s/^$1=//p" "$runtime_config" | tail -n 1
+}
+
+# 环境变量有值时，在配置末尾追加一行。同一项以最后一次为准，所以会覆盖前面的值。
+override() {
+  if [[ -n "$2" ]]; then
+    echo "$1=$2" >>"$runtime_config"
+  fi
+}
+
+{ cat "$config"; echo; } >"$runtime_config"
+override DEVICE "${RECORD_APP_CAPTURE_DEVICE:-}"
+override WIDTH "${RECORD_APP_VIDEO_WIDTH:-}"
+override HEIGHT "${RECORD_APP_VIDEO_HEIGHT:-}"
+override FPS "${RECORD_APP_VIDEO_FPS:-}"
+override BITRATE "${RECORD_APP_VIDEO_BITRATE_KBPS:+${RECORD_APP_VIDEO_BITRATE_KBPS}000}"
+override GOP "${RECORD_APP_VIDEO_GOP:-}"
+override PIXEL_FORMAT "${RECORD_APP_VIDEO_PIXFMT:-}"
+override PREVIEW_ENABLE "${RECORD_APP_PREVIEW_ENABLE:-}"
+override PREVIEW_BIND "${RECORD_APP_PREVIEW_BIND:-}"
+override PREVIEW_PORT "${RECORD_APP_PREVIEW_PORT:-}"
+override PREVIEW_WIDTH "${RECORD_APP_PREVIEW_WIDTH:-}"
+override PREVIEW_HEIGHT "${RECORD_APP_PREVIEW_HEIGHT:-}"
+override PREVIEW_FPS "${RECORD_APP_PREVIEW_FPS:-}"
+if [[ "$RECORD_MODE" == manual ]]; then
+  override FRAME_COUNT 0
+else
+  override FRAME_COUNT "$((DURATION * $(config_value FPS)))"
+fi
+
+if [[ -n "${RECORD_APP_LIVE_MUX_OUTPUT:-}" ]]; then
+  output="$RECORD_APP_LIVE_MUX_OUTPUT"
+else
+  output="$(config_value MP4_OUTPUT_PATH)"
+  output="${output%.mp4}_${DURATION}s_record_app_live_mux.mp4"
+fi
+[[ "$output" == /* ]] || output="$ROOT_DIR/$output"
+
+# ---------- 检查设备、编译 ----------
+
+device="$(config_value DEVICE)"
+if [[ ! -e "$device" ]]; then
+  ls -l /dev/video* >&2 || true
+  fail "capture device not found: $device"
+fi
+
+# 只有经过 ISP 的 MIPI 摄像头才需要设置，USB 摄像头自己处理画面
+if [[ "$MODE" != usb && "${APPLY_REAL_CAMERA_IQ:-1}" == 1 ]]; then
+  MAX_EXPOSURE_SEC="${MAX_EXPOSURE_SEC:-0.025}" "$ROOT_DIR/scripts/apply_ov13855_1080p30_3a_iq.sh"
+fi
+
+if ! compgen -G "$VENDORED_LIB_DIR/librockchip_mpp.so*" >/dev/null; then
+  bash "$ROOT_DIR/scripts/build_mpp.sh"
+fi
+export LD_LIBRARY_PATH="$VENDORED_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+make_args=(-C "$ROOT_DIR" record_app)
+required_libs=("$VENDORED_LIB_DIR")
+if [[ "$MODE" == rga720* ]]; then
+  make_args+=(USE_RGA=1)
+  required_libs+=(librga)
+fi
+if [[ "${USE_RKNN_DETECTOR:-0}" == 1 ]]; then
+  required_libs+=(librknnrt)
+fi
+make "${make_args[@]}"
+# 之前可能用系统自带的 MPP 编译过，或者没有启用 RGA、AI。make 看不出这类变化，要检查实际链接的库。
+linked_libs="$(ldd "$ROOT_DIR/build/record_app")"
+for lib in "${required_libs[@]}"; do
+  if [[ "$linked_libs" != *"$lib"* ]]; then
+    say "rebuild record_app to link $lib"
+    make -B "${make_args[@]}"
+    break
+  fi
+done
+
+# ---------- 录像 ----------
+
+# 后台停止时，SIGTERM 会发给整个进程组。这里不退出，等 record_app 保存完。
+trap : TERM
+
+mkdir -p "$(dirname "$output")"
+rm -f "$output"
+say "mode=$MODE record_mode=$RECORD_MODE duration=${DURATION}s device=$device"
+say "output_mp4=$output" # record_app_status.py 从日志中读取这一行
+
+RECORD_APP_LIVE_MUX=1 RECORD_APP_LIVE_MUX_OUTPUT="$output" "$ROOT_DIR/build/record_app" -c "$runtime_config"
+
+if [[ "${VERIFY:-1}" == 1 ]]; then
+  say "ffprobe $output"
+  ffprobe -v error -of default=noprint_wrappers=1 \
+    -show_entries stream=index,codec_type,codec_name,width,height,avg_frame_rate,nb_frames,duration,sample_rate,channels \
+    "$output"
+  say "ffmpeg decode check"
+  ffmpeg -v error -i "$output" -f null -
+fi
+say "final_mp4=$output"

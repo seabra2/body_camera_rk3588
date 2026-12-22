@@ -1,0 +1,6 @@
+# 文本文件统一用 LF，避免在 Windows 上修改后脚本无法在 Linux 上运行
+* text=auto eol=lf
+
+# 二进制文件不做换行转换
+*.rknn binary
+*.so binary
