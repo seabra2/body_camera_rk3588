@@ -51,9 +51,10 @@ bool AudioCaptureNode::start(const AudioCaptureConfig &config, FrameCallback on_
         "--period-time=" + std::to_string(config.period_time_us),
         "--avail-min=" + std::to_string(config.avail_min_us),
         "-f", "S16_LE", "-r", rate, "-c", channels, "-t", "raw"};
+    // -probesize 32：格式已经指定，不需要探测。默认会先攒约 2 秒声音，而录像要等第一帧音频才开始
     // -flush_packets 1：每帧立即写出，否则低码率音频会在 ffmpeg 内部攒几秒
     const std::vector<std::string> encode_args = {
-        config.ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", rate, "-ac", channels,
+        config.ffmpeg, "-hide_banner", "-loglevel", "error", "-probesize", "32", "-f", "s16le", "-ar", rate, "-ac", channels,
         "-i", "pipe:0", "-c:a", "aac", "-b:a", config.bitrate, "-flush_packets", "1", "-f", "adts", "pipe:1"};
 
     if (!encoder_.start(encode_args, {{pcm_read.get(), 0}, {aac_write.get(), 1}})) {
