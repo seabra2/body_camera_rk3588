@@ -1,0 +1,64 @@
+# 录像面板驱动
+
+一个录像按键和两个指示灯，对应用提供 `/dev/record_panel`。目标内核是 5.10。
+
+> 状态：代码已写完，**未编译、未上板**。使用它的应用程序还没有写。
+
+## 硬件
+
+| 功能 | 引脚 | 接法 |
+|---|---|---|
+| 录像键 | GPIO4_A0（DHT11 接口） | 外接按键，接在引脚和 GND 之间，按下为低电平 |
+| 录像灯 | GPIO1_B4（板载 work1） | 高电平亮 |
+| 错误灯 | GPIO1_B5（板载 work2） | 高电平亮 |
+
+引脚来自迅为 iTOP-RK3588 的 SDK 设备树，上板前要对照原理图确认。更换引脚只需要改 `record-panel.dtsi`。
+
+板载按键是 ADC 按键，由驱动定时读电压，没有中断，所以这里外接一个 GPIO 按键。
+
+## 接口
+
+接口定义在 `record_panel.h`，同一时间只允许一个程序打开设备。
+
+| 操作 | 作用 |
+|---|---|
+| `poll` | 等待按键事件；设备被移除时返回 `POLLERR` 和 `POLLHUP` |
+| `read` | 取一个事件：按下或松开，以及消抖完成的时间 |
+| `ioctl(RECORD_PANEL_SET_STATE)` | 设置灯：空闲（全灭）、录像中（录像灯亮）、出错（错误灯亮） |
+
+打开设备时会丢掉之前的按键；关闭设备时两个灯都熄灭。
+
+## 设计要点
+
+- **消抖**：按下和松开都会触发中断。中断里只启动 20 ms 的延时任务，抖动会让它重新计时，电平稳定后才读取按键。读电平放在任务里，中断处理就很短。
+- **等待按键**：事件放在 16 个元素的队列里，`read` 和 `poll` 在等待队列上休眠，不占用 CPU。
+- **并发**：自旋锁保护事件队列，互斥锁保护灯和打开状态。
+- **卸载**：先释放中断，再取消延时任务，否则任务可能又被中断启动。通过 sysfs 解绑时应用可能还开着设备，所以用引用计数推迟释放内存，之后的操作返回 `ENODEV`。
+
+## 为什么不用 gpio-keys 和 gpio-leds
+
+内核自带的这两个驱动能完成同样的功能，按键走 input 子系统，灯走 LED 子系统，产品中应该优先使用。自己写是为了练习中断、消抖、等待队列、`poll` 和并发保护。另一个区别是，这里把按键和灯合成了一个录像专用的设备，应用只需要打开一个节点。
+
+## 编译
+
+内核目录必须已经配置并编译过，版本与板子一致：
+
+```bash
+make -C drivers/record_panel KDIR=<内核目录> CROSS_COMPILE=aarch64-none-linux-gnu-
+```
+
+## 设备树
+
+1. 把 `record-panel.dtsi` 复制到内核的 `arch/arm64/boot/dts/rockchip/`。
+2. 在 `topeet-rk3588-linux.dts` 末尾加一行 `#include "record-panel.dtsi"`。它会关闭原来占用这些引脚的 `leds` 和 `dht11` 节点。
+3. 重新编译设备树并烧写到板子。
+
+## 上板检查
+
+```bash
+insmod record_panel.ko
+dmesg | grep record_panel          # 应该出现 ready
+ls -l /dev/record_panel
+grep record-panel /proc/interrupts # 按键时计数增加
+rmmod record_panel
+```

@@ -14,7 +14,7 @@
 ## 修改约定
 
 - 本地录像优先：预览、AI、推流的失败不应影响本地录像。
-- `src/min_demo/` 用 C，封装 V4L2、MPP、RGA 等底层接口；`src/nodes/` 和 `src/frontend/` 用 C++17。
+- `src/min_demo/` 用 C，封装 V4L2、MPP、RGA 等底层接口；`src/nodes/` 和 `src/frontend/` 用 C++17；`drivers/` 用 C，遵循内核代码风格。
 - 不修改 `third_party/` 中的代码，确有必要时单独提交并说明原因。
 - 功能、配置项或命令有变化时，同时更新 README。
 - 源码和脚本统一使用 LF 换行。

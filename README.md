@@ -44,6 +44,7 @@ flowchart LR
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
 | 4K30 | 实验性，未验证，未开放 |
 | RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 ffmpeg 接收端验证过，未用 RTSP 服务器和开发板验证 |
+| 实体按键和指示灯 | 驱动已写完，未编译、未上板；使用它的应用还没有写 |
 | 60 fps | 未验证，未开放；取决于传感器驱动是否提供该模式 |
 
 ## 目录
@@ -54,6 +55,7 @@ flowchart LR
 | `src/frontend/` | Qt 界面：录像流程控制、预览接收、状态显示 |
 | `src/nodes/` | 媒体节点与主流程 `RecordAppPipeline.cpp` |
 | `src/min_demo/` | V4L2、MPP、RGA、OSD 等底层 C 模块，以及模拟摄像头程序 |
+| `drivers/` | 内核驱动：[录像按键和指示灯](drivers/record_panel/README.md) |
 | `config/`、`configs/` | 采集编码参数、录像档位 |
 | `scripts/` | 运行、控制与验证脚本 |
 | `third_party/` | RKNN 的头文件、运行库和模型，RGA 头文件（只给测试用）；MPP 由 `scripts/build_mpp.sh` 下载编译，不放在仓库里 |

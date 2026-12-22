@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * 录像面板的设备树片段，用于迅为 iTOP-RK3588。
+ * 在 topeet-rk3588-linux.dts 的末尾加一行：#include "record-panel.dtsi"
+ *
+ * 引脚来自厂商 SDK 的设备树，上板前要对照原理图确认。
+ */
+
+/ {
+	record-panel {
+		compatible = "bodycam,record-panel";
+		pinctrl-names = "default";
+		pinctrl-0 = <&record_panel_pins>;
+		/* 按键接在引脚和 GND 之间，按下为低电平 */
+		key-gpios = <&gpio4 RK_PA0 GPIO_ACTIVE_LOW>;
+		record-led-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_HIGH>;
+		error-led-gpios = <&gpio1 RK_PB5 GPIO_ACTIVE_HIGH>;
+		debounce-interval = <20>;	/* 毫秒 */
+	};
+
+	/* 原来占用 GPIO4_A0 */
+	dht11 {
+		status = "disabled";
+	};
+};
+
+/* 原来占用 GPIO1_B4 和 GPIO1_B5 */
+&leds {
+	status = "disabled";
+};
+
+&pinctrl {
+	record-panel {
+		record_panel_pins: record-panel-pins {
+			rockchip,pins =
+				<4 RK_PA0 RK_FUNC_GPIO &pcfg_pull_up>,
+				<1 RK_PB4 RK_FUNC_GPIO &pcfg_pull_none>,
+				<1 RK_PB5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+};
