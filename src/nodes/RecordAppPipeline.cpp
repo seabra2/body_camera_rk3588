@@ -87,6 +87,7 @@ RecordOutputConfig makeOutputConfig(const DemoPipelineConfig &config, bool live_
     }
 
     output.mp4_path = envString("RECORD_APP_LIVE_MUX_OUTPUT", siblingPath(config, "_record_app_live_mux.mp4"));
+    output.segment_seconds = envUint("RECORD_APP_SEGMENT_SEC", 180U);
     output.rtsp_url = envString("RECORD_APP_RTSP_URL");
     output.audio_enabled = !envEnabled("RECORD_APP_DISABLE_AUDIO");
     output.audio.ffmpeg = output.ffmpeg;

@@ -12,6 +12,9 @@ namespace {
 constexpr int kVideoFd = 3;
 constexpr int kAudioFd = 4;
 constexpr std::size_t kMaxAudioBytes = 1024U * 1024U;
+// 普通 MP4 正常结束时才写索引，中途断电整个文件都打不开。
+// 这里在每个关键帧处写一次索引，中断时只丢最后一小段。
+const char *const kFragmentFlags = "+frag_keyframe+empty_moov+default_base_moof";
 
 }  // namespace
 
@@ -28,10 +31,11 @@ std::vector<std::string> FfmpegMuxer::buildArgs(const FfmpegMuxerConfig &config)
     const auto add = [&args](std::initializer_list<std::string> more) { args.insert(args.end(), more); };
 
     // 推流时 ffmpeg 内部只留少量缓冲，服务器卡住才能很快反映到我们自己的队列上。
-    // 它默认先分析约 5 秒输入才去连接服务器，这里限制为 1 秒。
+    // ffmpeg 默认先分析约 5 秒输入才开始输出：推流限制为 1 秒；本地录像限制为 0.1 秒，
+    // 因为这期间磁盘上还没有文件，中断会丢掉整个开头。
     const std::vector<std::string> input_options =
         config.rtsp ? std::vector<std::string>{"-thread_queue_size", "64", "-analyzeduration", "1000000"}
-                    : std::vector<std::string>{"-thread_queue_size", "1024"};
+                    : std::vector<std::string>{"-thread_queue_size", "1024", "-analyzeduration", "100000"};
 
     // 裸码流里没有时间戳，由 -r 按固定帧率生成
     args.insert(args.end(), input_options.begin(), input_options.end());
@@ -49,12 +53,17 @@ std::vector<std::string> FfmpegMuxer::buildArgs(const FfmpegMuxerConfig &config)
     if (config.rtsp && config.audio) {
         // 管道送来的 AAC（ADTS）没有全局参数，RTSP 无法在 SDP 里描述它，只能重新编码
         add({"-c:a", "aac", "-b:a", config.audio_bitrate});
+    } else if (config.audio) {
+        add({"-bsf:a", "aac_adtstoasc"});  // 分片 MP4 要求明确指定，否则 ffmpeg 报 "Malformed AAC bitstream"
     }
     add({"-muxdelay", "0", "-muxpreload", "0"});
     if (config.rtsp) {
         add({"-rtsp_transport", "tcp", "-f", "rtsp"});
+    } else if (config.segment_seconds > 0U) {
+        add({"-f", "segment", "-segment_time", std::to_string(config.segment_seconds), "-reset_timestamps", "1"});
+        add({"-segment_format", "mp4", "-segment_format_options", std::string("movflags=") + kFragmentFlags});
     } else {
-        add({"-movflags", "+faststart"});
+        add({"-movflags", kFragmentFlags});
     }
     args.push_back(config.output);
     return args;

@@ -22,6 +22,8 @@ struct RecordOutputConfig {
     std::uint32_t bitrate = 0;
     std::string raw_path;  // 裸码流文件，空表示不保存
     std::string mp4_path;  // MP4 文件，空表示不生成；与 raw_path 至少有一个
+    // 大于 0 时 MP4 按这个时长分段：a.mp4 变成 a_part000.mp4、a_part001.mp4……
+    std::uint32_t segment_seconds = 0;
     std::string rtsp_url;  // 推流地址，空表示不推流
     int rtsp_retry_ms = 3000;
     bool audio_enabled = false;
@@ -50,6 +52,7 @@ public:
     // 写完剩余数据并等待文件封装完成，可以重复调用。返回本地录像是否完整。
     bool finish();
 
+    // 分段时是第一段的路径
     const std::string &recordPath() const { return record_path_; }
     const std::string &rtspUrl() const { return config_.rtsp_url; }
     const char *rtspStatus() const { return RtspOutput::stateName(rtsp_.state()); }

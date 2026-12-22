@@ -286,10 +286,11 @@ void testPacketWriter()
 
 void testMuxerArgs()
 {
-    const auto args = [](bool rtsp, bool audio) {
+    const auto args = [](bool rtsp, bool audio, std::uint32_t segment_seconds = 0) {
         nodes::FfmpegMuxerConfig config;
         config.rtsp = rtsp;
         config.audio = audio;
+        config.segment_seconds = segment_seconds;
         std::string text;
         for (const std::string &arg : nodes::FfmpegMuxer::buildArgs(config)) {
             text += arg + " ";
@@ -301,7 +302,15 @@ void testMuxerArgs()
     // 推流必须重新编码音频，否则 ffmpeg 报 "AAC with no global headers"；本地录像不重新编码
     CHECK(has(args(true, true), "-c copy -c:a aac ") && has(args(true, true), "-analyzeduration 1000000 "));
     CHECK(!has(args(true, false), "-c:a") && !has(args(true, false), "pipe:4"));
-    CHECK(!has(args(false, true), "-c:a") && !has(args(false, true), "-analyzeduration"));
+    CHECK(has(args(false, true), "-bsf:a aac_adtstoasc ") && !has(args(true, true), "-bsf:a"));
+    CHECK(!has(args(false, false), "-bsf:a"));
+    CHECK(!has(args(false, true), "-c:a") && has(args(false, true), "-analyzeduration 100000 "));
+
+    // 不分段时也要分片，中断后才能播放。推流不受分段影响
+    CHECK(has(args(false, true), "-movflags +frag_keyframe+empty_moov") && !has(args(false, true), "-f segment"));
+    CHECK(has(args(false, true, 60), "-f segment -segment_time 60 "));
+    CHECK(has(args(false, true, 60), "-segment_format_options movflags=+frag_keyframe+empty_moov"));
+    CHECK(!has(args(true, true, 60), "segment") && !has(args(true, true), "movflags"));
 }
 
 void testEverythingWorks()
@@ -325,6 +334,19 @@ void testEverythingWorks()
     CHECK(rtsp.size() > 5000 && rtsp[4] == 0x65);
     CHECK(rtsp.size() <= video.sent.size() && std::equal(rtsp.rbegin(), rtsp.rend(), video.sent.rbegin()));
     CHECK(contains(g_dir + "/calls", "-f h264") && contains(g_dir + "/calls", "-rtsp_transport tcp"));
+}
+
+// 假 ffmpeg 不会分段，这里只检查文件名和推流参数。真实的分段见 test_segment_recording
+void testSegmentNames()
+{
+    nodes::RecordOutputConfig config = makeConfig("50%d", "rtsp://ok");
+    config.segment_seconds = 60;
+    nodes::RecordOutput output;
+    Video video;
+    CHECK(output.open(config) && output.recordPath() == g_dir + "/out/50%d_part000.mp4");
+    CHECK(video.write(output, 30, 1000, 10) && output.finish());
+    CHECK(contains(g_dir + "/calls", "-reset_timestamps 1") && contains(g_dir + "/calls", "/out/50%%d_part%03d.mp4"));
+    CHECK(contains(g_dir + "/calls", "-f rtsp rtsp://ok"));
 }
 
 void testRtspStalled()
@@ -449,6 +471,7 @@ int main(int argc, char **argv)
         {"writer", testPacketWriter},
         {"args", testMuxerArgs},
         {"normal", testEverythingWorks},
+        {"segment_names", testSegmentNames},
         {"rtsp_stalled", testRtspStalled},
         {"rtsp_refused", testRtspRefusedOrMissing},
         {"rtsp_reconnects", testRtspReconnects},

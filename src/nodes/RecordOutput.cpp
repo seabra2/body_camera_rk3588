@@ -28,6 +28,30 @@ bool createParentDir(const std::string &path)
     return slash == std::string::npos || slash == 0U || utils_mkdir_p(path.substr(0, slash).c_str()) == 0;
 }
 
+// a.mp4 -> a_part<number>.mp4。record_app_status.py 和运行脚本按这个规则查找分段
+std::string segmentPath(const std::string &mp4_path, const std::string &number)
+{
+    const std::string suffix = ".mp4";
+    std::size_t stem = mp4_path.size();
+    if (stem >= suffix.size() && mp4_path.compare(stem - suffix.size(), suffix.size(), suffix) == 0) {
+        stem -= suffix.size();
+    }
+    return mp4_path.substr(0, stem) + "_part" + number + suffix;
+}
+
+// 给 ffmpeg 的分段文件名，编号由它填写。路径中原有的 % 要写成 %%
+std::string segmentPattern(const std::string &mp4_path)
+{
+    std::string escaped;
+    for (const char ch : mp4_path) {
+        escaped += ch;
+        if (ch == '%') {
+            escaped += ch;
+        }
+    }
+    return segmentPath(escaped, "%03d");
+}
+
 }  // namespace
 
 RecordOutput::~RecordOutput()
@@ -44,7 +68,11 @@ bool RecordOutput::open(const RecordOutputConfig &config)
         return false;
     }
     config_ = config;
-    record_path_ = config.mp4_path.empty() ? config.raw_path : config.mp4_path;
+    if (config.mp4_path.empty()) {
+        record_path_ = config.raw_path;
+    } else {
+        record_path_ = config.segment_seconds > 0U ? segmentPath(config.mp4_path, "000") : config.mp4_path;
+    }
 
     if (!config.raw_path.empty()) {
         UniqueFd fd;
@@ -96,10 +124,12 @@ void RecordOutput::startMuxers(bool with_audio)
 
     muxers_started_ = true;
     if (mp4_) {
-        muxer.output = config_.mp4_path;
+        muxer.segment_seconds = config_.segment_seconds;
+        muxer.output = config_.segment_seconds > 0U ? segmentPattern(config_.mp4_path) : config_.mp4_path;
         if (!mp4_->start(muxer)) {
             local_failed_ = true;
         }
+        muxer.segment_seconds = 0;
     }
     if (!config_.rtsp_url.empty()) {
         muxer.output = config_.rtsp_url;

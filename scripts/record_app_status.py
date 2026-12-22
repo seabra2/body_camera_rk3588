@@ -9,6 +9,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -84,6 +85,18 @@ def output_from_log(log_path):
     return path
 
 
+def recorded_files(output):
+    """这次录像的全部文件，按录制顺序排列：a.mp4 本身，或者分段 a_part000.mp4、a_part001.mp4……"""
+    folder, name = os.path.split(output)
+    pattern = re.compile(re.escape(os.path.splitext(name)[0]) + r"_part(\d{3,})\.mp4")
+    parts = []
+    if name and os.path.isdir(folder):
+        parts = [(int(match.group(1)), match.group(0)) for match in map(pattern.fullmatch, os.listdir(folder)) if match]
+    if parts:
+        return [os.path.join(folder, part) for _, part in sorted(parts)]
+    return [output] if os.path.isfile(output) else []
+
+
 def probe(mp4):
     """用 ffprobe 读取视频信息。读不出视频说明文件不完整，返回 None。"""
     command = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json", "-show_entries",
@@ -99,9 +112,16 @@ def probe(mp4):
 
 def finish(status, log_path, result, exit_code):
     """根据录像文件和退出码得出结果，返回是否成功。"""
-    mp4 = output_from_log(log_path)
-    size = os.path.getsize(mp4) if os.path.isfile(mp4) else 0
-    video = probe(mp4) if size > 0 else None
+    output = output_from_log(log_path)
+    files = recorded_files(output)
+    size = sum(os.path.getsize(path) for path in files)
+    # 前面的分段在切换时已经写完，中断只影响最后一段。从后往前找，最后一段刚开头就中断时用前一段的信息
+    mp4, video = files[-1] if files else output, None
+    for path in reversed(files):
+        video = probe(path) if os.path.getsize(path) > 0 else None
+        if video:
+            mp4 = path
+            break
     captured = bool(status.get("capture_started_at"))
 
     error = ""
@@ -139,7 +159,11 @@ def finish(status, log_path, result, exit_code):
         }
         sidecar.update({key: status[key] for key in SIDECAR_KEYS if key in status})
         sidecar.update(video or {})
-        write_json(os.path.splitext(mp4)[0] + ".json", sidecar)
+        if files != [output]:
+            sidecar["segments"] = [os.path.basename(path) for path in files]
+            for key in ("output_duration", "output_nb_frames", "output_bit_rate"):
+                sidecar.pop(key, None)  # 只是其中一段的数据，不能代表整个录像
+        write_json(os.path.splitext(output)[0] + ".json", sidecar)
     return not error
 
 

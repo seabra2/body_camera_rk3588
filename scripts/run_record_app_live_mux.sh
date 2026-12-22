@@ -6,6 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-base}"
 DURATION="${2:-10}"
 RECORD_MODE="${RECORD_APP_RECORD_MODE:-duration}"
+export RECORD_APP_SEGMENT_SEC="${RECORD_APP_SEGMENT_SEC:-180}"
 VENDORED_LIB_DIR="$ROOT_DIR/build/mpp-vendored/mpp"
 
 say() {
@@ -29,7 +30,8 @@ usage: $0 [base|osd|rga720|rga720-osd|usb] [seconds]
 
 env（没有设置的项使用 config/ 中对应的配置）:
   RECORD_APP_RECORD_MODE=duration|manual      manual 表示录到收到停止信号为止
-  RECORD_APP_LIVE_MUX_OUTPUT=<文件.mp4>
+  RECORD_APP_LIVE_MUX_OUTPUT=<文件.mp4>       分段时实际生成 文件_part000.mp4、文件_part001.mp4……
+  RECORD_APP_SEGMENT_SEC=180                  每段的秒数，0 表示不分段
   RECORD_APP_CAPTURE_DEVICE=/dev/video11
   RECORD_APP_VIDEO_WIDTH、_HEIGHT、_FPS、_BITRATE_KBPS、_GOP、_PIXFMT
   RECORD_APP_PREVIEW_ENABLE=1                 网页预览，另有 _BIND、_PORT、_WIDTH、_HEIGHT、_FPS
@@ -55,6 +57,7 @@ esac
 config="$ROOT_DIR/config/$config"
 [[ "$RECORD_MODE" == manual || "$RECORD_MODE" == duration ]] || fail "unsupported RECORD_APP_RECORD_MODE=$RECORD_MODE"
 [[ "$DURATION" =~ ^[1-9][0-9]*$ ]] || fail "duration must be a positive integer: $DURATION"
+[[ "$RECORD_APP_SEGMENT_SEC" =~ ^[0-9]{1,5}$ ]] || fail "invalid RECORD_APP_SEGMENT_SEC=$RECORD_APP_SEGMENT_SEC"
 
 # ---------- 生成本次使用的配置 ----------
 
@@ -99,6 +102,19 @@ else
   output="${output%.mp4}_${DURATION}s_record_app_live_mux.mp4"
 fi
 [[ "$output" == /* ]] || output="$ROOT_DIR/$output"
+[[ "$output" == *.mp4 ]] || fail "output must end with .mp4: $output"
+
+# 把 output 对应的录像文件放进数组 files：a.mp4 本身，或者分段 a_part000.mp4、a_part001.mp4……
+# 编号要严格匹配，不能把 a_part000_备份.mp4 这类文件算进来
+find_files() {
+  local stem="${output%.mp4}" file
+  files=()
+  for file in "$output" "$stem"_part*.mp4; do
+    if [[ -f "$file" && "${file#"$stem"}" =~ ^(_part[0-9]{3,})?\.mp4$ ]]; then
+      files+=("$file")
+    fi
+  done
+}
 
 # ---------- 检查设备、编译 ----------
 
@@ -144,18 +160,25 @@ done
 trap : TERM
 
 mkdir -p "$(dirname "$output")"
-rm -f "$output"
+find_files
+if ((${#files[@]} > 0)); then # 同名的旧录像，包括它的所有分段
+  rm -f -- "${files[@]}"
+fi
 say "mode=$MODE record_mode=$RECORD_MODE duration=${DURATION}s device=$device"
 say "output_mp4=$output" # record_app_status.py 从日志中读取这一行
 
 RECORD_APP_LIVE_MUX=1 RECORD_APP_LIVE_MUX_OUTPUT="$output" "$ROOT_DIR/build/record_app" -c "$runtime_config"
 
-if [[ "${VERIFY:-1}" == 1 ]]; then
-  say "ffprobe $output"
-  ffprobe -v error -of default=noprint_wrappers=1 \
-    -show_entries stream=index,codec_type,codec_name,width,height,avg_frame_rate,nb_frames,duration,sample_rate,channels \
-    "$output"
-  say "ffmpeg decode check"
-  ffmpeg -v error -i "$output" -f null -
-fi
-say "final_mp4=$output"
+find_files
+((${#files[@]} > 0)) || fail "no recording found for $output"
+for file in "${files[@]}"; do
+  if [[ "${VERIFY:-1}" == 1 ]]; then
+    say "ffprobe $file"
+    ffprobe -v error -of default=noprint_wrappers=1 \
+      -show_entries stream=index,codec_type,codec_name,width,height,avg_frame_rate,nb_frames,duration,sample_rate,channels \
+      "$file"
+    say "ffmpeg decode check"
+    ffmpeg -nostdin -v error -i "$file" -f null -
+  fi
+  say "final_mp4=$file"
+done

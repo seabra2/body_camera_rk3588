@@ -55,7 +55,7 @@ else:
 FAKE
 cat >"$WORK_DIR/record_app" <<'FAKE'
 #!/usr/bin/env python3
-"""假的录像程序。FAKE_MODE：normal、crash（中途退出）、broken（文件不完整）、stubborn（收到 SIGTERM 才停）、nocapture（没有画面）"""
+"""假的录像程序。FAKE_SEGMENTS 是分段数，0 表示不分段。FAKE_MODE：normal、crash（中途退出）、broken（文件不完整）、stubborn（收到 SIGTERM 才停）、nocapture（没有画面）"""
 import json
 import os
 import shutil
@@ -96,7 +96,10 @@ while not stop and time.time() < deadline:
 if mode == "nocapture":
     sys.exit(1)
 if output:
-    open(output, "w").write("BAD" if mode == "broken" else "GOOD video")
+    count = int(os.environ.get("FAKE_SEGMENTS", "0"))
+    names = [f"{output[:-4]}_part{i:03d}.mp4" for i in range(count)] or [output]
+    for name in names:
+        open(name, "w").write("BAD" if mode == "broken" and name == names[-1] else "GOOD video")
 if mode in ("crash", "broken"):
     write("error", error_code="RECORD_APP_FAILED")
     sys.exit(1)
@@ -185,6 +188,37 @@ test_crash() {
   export FAKE_MODE=normal  # 出错之后还能重新开始，错误要清掉
   check 'control start && wait_until "[[ \$(field last_record_result) == completed ]]"'
   check '[[ "$(field state)" == stopped && "$(field error_code)" == "" && "$(field error_message)" == "" ]]'
+}
+
+# 分段录像：结果包括所有分段，旧的分段要清掉，名字相近的文件不能动
+test_segments() {
+  local base="$ROOT/media/a" info="$ROOT/media/a.json" file
+  export RECORD_APP_LIVE_MUX_OUTPUT="$base.mp4" FAKE_SEGMENTS=3
+  local others=("${base}_20261222.mp4" "${base}_part000_copy.mp4" "${base}_part01.mp4" "$ROOT/media/ba_part000.mp4")
+  for file in "$base.mp4" "${base}_part007.mp4" "${others[@]}"; do echo "GOOD old" >"$file"; done
+  check 'control start && wait_until "[[ \$(field last_record_result) == completed ]]"'
+  check '[[ "$(field RECORD_APP_SEGMENT_SEC "$ROOT/used_env.json")" == 180 ]]'
+  check '[[ "$(field last_record_path)" == "${base}_part002.mp4" && "$(field last_record_size_bytes)" == 30 ]]'
+  check '[[ "$(field segments "$info")" == "['"'a_part000.mp4', 'a_part001.mp4', 'a_part002.mp4'"']" ]]'
+  check '[[ "$(field output_codec_name "$info")" == h264 && "$(field output_nb_frames "$info")" == None ]]'
+  check '[[ ! -e "$base.mp4" && ! -e "${base}_part007.mp4" ]]'
+  for file in "${others[@]}"; do check '[[ "$(cat "$file")" == "GOOD old" ]]'; done
+
+  # 最后一段没写完：报告错误，前面的分段仍然算数
+  check 'FAKE_MODE=broken control start && wait_until "[[ \$(field last_record_result) == failed ]]"'
+  check '[[ "$(field last_record_message)" == *已录到的部分已保存* && "$(field last_record_path)" == "${base}_part001.mp4" ]]'
+
+  # 编号超过三位时按数字排序
+  touch "${base}_part1000.mp4" && echo "GOOD video" >"${base}_part999.mp4"
+  echo "GOOD video" >"${base}_part1000.mp4"
+  check 'python3 "$ROOT/scripts/record_app_status.py" finish "$STATUS" --log "$(cat "$ROOT/logs/record_app_control/record_app.last_log")"'
+  check '[[ "$(field last_record_path)" == "${base}_part1000.mp4" ]]'
+
+  # 改成不分段后，旧的分段不能算进来
+  check 'RECORD_APP_SEGMENT_SEC=0 FAKE_SEGMENTS=0 control start && wait_until "[[ \$(field last_record_result) == completed ]]"'
+  check '[[ "$(field last_record_path)" == "$base.mp4" && ! -e "${base}_part000.mp4" ]]'
+  check '[[ "$(field segments "$info")" == None && "$(field output_nb_frames "$info")" == 300 ]]'
+  check '! RECORD_APP_SEGMENT_SEC=1m control start && ! RECORD_APP_LIVE_MUX_OUTPUT="$base.mkv" control start'
 }
 
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
@@ -294,7 +328,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(manual duration crash start_failure stubborn stop_before_capture recover run_script preview)
+tests=(manual duration crash segments start_failure stubborn stop_before_capture recover run_script preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

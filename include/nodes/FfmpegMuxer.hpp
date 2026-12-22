@@ -13,7 +13,8 @@ namespace nodes {
 
 struct FfmpegMuxerConfig {
     std::string tool = "ffmpeg";
-    std::string output;  // MP4 文件路径或 rtsp:// 地址
+    std::string output;  // MP4 文件路径或 rtsp:// 地址。分段时是带 %03d 的文件名
+    std::uint32_t segment_seconds = 0;  // 大于 0 时 MP4 每隔这么久在关键帧处换一个文件
     media::VideoCodec codec = media::VideoCodec::H264;
     std::uint32_t fps = 30;
     bool rtsp = false;
