@@ -10,7 +10,7 @@
 
 ### 1. 按键 + 指示灯（可以先写，板子修好后测试）
 
-- 进度：驱动、设备树片段在 `drivers/record_panel/`，应用是 `record_panel_app`；都未编译、未上板，单元测试也还没有运行。
+- 进度：驱动、设备树片段在 `drivers/record_panel/`，应用是 `record_panel_app`；编译和应用的单元测试已通过，未上板。
 - 功能：按一下开始录像，再按一下停止；指示灯显示空闲、录像中、出错。
 - 驱动：platform 驱动 + 设备树节点；按键用 GPIO 中断加延时消抖；应用用 `poll` 等待按键事件，用 `write` 或 `ioctl` 设置灯的状态。
 - 应用：单独的小程序监听按键，调用 `scripts/record_app_control.sh start|stop`，不把按键逻辑放进录像主流程。
