@@ -9,6 +9,7 @@
 #include "nodes/RecordOutput.hpp"
 #include "nodes/RuntimeStatus.hpp"
 #include "nodes/StageProfiler.hpp"
+#include "nodes/StorageCleaner.hpp"
 #include "nodes/VideoEncoderNode.hpp"
 #include "nodes/VideoPreprocessNode.hpp"
 #include "nodes/VideoSourceNode.hpp"
@@ -208,6 +209,7 @@ private:
     const std::uint32_t ai_interval_ = std::max(1U, envUint("RECORD_APP_AI_INTERVAL", 1U));  // 每隔几帧检测一次
     std::uint32_t ai_failures_ = 0;  // 连续失败次数
     RecordOutput output_;
+    StorageCleaner cleaner_;
     FramePool pool_;
     StageProfiler profiler_;
     CaptureStats capture_stats_;
@@ -374,6 +376,12 @@ bool RecordApp::openOutput()
     }
     status_.record_path = output_.recordPath();
     status_.rtsp_url = output_.rtspUrl();
+    if (live_mux_) {
+        StorageCleanerConfig cleaner;
+        cleaner.mp4_path = makeOutputConfig(config_, live_mux_).mp4_path;
+        cleaner.min_free_bytes = std::uint64_t{envUint("RECORD_APP_LOOP_MIN_FREE_MB", 0U)} * 1024U * 1024U;
+        cleaner_.start(cleaner);
+    }
     std::printf("record_app: recording to %s, codec=%s\n", output_.recordPath().c_str(),
                 mpp_encoder_codec_name(config_.codec));
 
@@ -501,6 +509,13 @@ bool RecordApp::finish(bool ok)
         if (!output_.finish() && !output_.recordPath().empty()) {
             std::fprintf(stderr, "record_app: local recording is incomplete: %s\n", status_.record_path.c_str());
             ok = false;
+        }
+        cleaner_.finish();
+        const StorageCleaner::Stats storage = cleaner_.stats();
+        if (storage.deleted_files > 0U || storage.full) {
+            std::printf("record_app: storage_summary deleted_files=%llu deleted_bytes=%llu full=%d\n",
+                        static_cast<unsigned long long>(storage.deleted_files),
+                        static_cast<unsigned long long>(storage.deleted_bytes), storage.full ? 1 : 0);
         }
         const DiskSyncer::Stats sync = output_.syncStats();
         std::printf("record_app: sync_summary files=%u syncs=%llu errors=%llu max_ms=%.2f\n", sync.files,

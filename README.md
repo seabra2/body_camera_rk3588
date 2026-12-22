@@ -41,6 +41,7 @@ flowchart LR
 | USB 摄像头（MJPEG）720p30 | 代码已接入，只在电脑上用模拟摄像头验证过，未用真实摄像头和开发板验证 |
 | 有声 MP4 | 已实现，待上板验证；音画偏移未测量 |
 | 分段录像，中断后仍可播放 | 默认 3 分钟一段，每秒写盘一次；在电脑上用真实 ffmpeg 和强制结束进程验证过，未验证真正断电，未上板 |
+| 循环覆盖 | 空间不足时删除最旧的分段；默认关闭，用 `RECORD_APP_LOOP_MIN_FREE_MB` 开启。单元测试通过，未上板 |
 | HTTP MJPEG 预览 | 已实现，待上板验证；浏览器和 Qt 界面共用 |
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
 | 4K30 | 实验性，未验证，未开放 |
@@ -100,6 +101,9 @@ RECORD_APP_CAPTURE_DEVICE=/dev/video<编号> bash scripts/run_record_app_live_mu
 # 每段 60 秒；默认 180 秒，设为 0 表示不分段
 RECORD_APP_SEGMENT_SEC=60 bash scripts/run_record_app_live_mux.sh base 150
 
+# 剩余空间不足 2 GB 时，自动删除 media/test_output/ 中最旧的分段（默认不删除）
+RECORD_APP_LOOP_MIN_FREE_MB=2048 bash scripts/run_record_app_live_mux.sh base 60
+
 # 查看全部模式和环境变量
 bash scripts/run_record_app_live_mux.sh help
 ```
@@ -135,6 +139,7 @@ make test_record_panel     # 按键控制录像、状态对应的灯、脚本失
 make test_frontend         # Qt 界面：开始和停止的顺序、脚本卡住、状态文件损坏、预览重连，需要 Qt5
 make test_record_output    # 推流卡住或断开、麦克风失灵时，本地录像仍然完整
 make test_segment_recording  # 用真实的 ffmpeg（带 libx264、libx265）：分段不丢帧，强制结束后仍能播放
+make test_storage_cleaner  # 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删
 make test_scripts          # 控制脚本：开始和停止、录像中途失败、断电后恢复、重新编译的条件
 bash scripts/build_mpp.sh  # 下一项需要 MPP 头文件
 make test_mpp_encoder      # 行填充、分段输出、硬件超时、资源释放
