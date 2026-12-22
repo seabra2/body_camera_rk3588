@@ -61,6 +61,7 @@ make -C drivers/record_panel KDIR=<内核目录> CROSS_COMPILE=aarch64-none-linu
 make record_panel_app
 ./build/record_panel_app                          # 默认用 base 模式录像
 RECORD_PANEL_MODE=usb ./build/record_panel_app    # 用 USB 摄像头录像
+RECORD_PANEL_PREROLL_SEC=10 ./build/record_panel_app   # 预录：录像开头带上按键之前的 10 秒
 ```
 
 - 短按在松开时生效：空闲或出错时开始录像，录像时停止。
@@ -68,6 +69,7 @@ RECORD_PANEL_MODE=usb ./build/record_panel_app    # 用 USB 摄像头录像
 - 开始或停止还没执行完、正在保存时，按键无效。
 - 录像灯在保存期间继续亮，熄灭才表示文件已经写完。错误灯亮时再按一次会重新开始录像。
 - 退出这个程序不会停止录像，但两个灯会熄灭。
+- 启用预录后，空闲时自动待机，录完再回到待机，退出程序时停止待机。待机时灯是灭的，但摄像头和编码器一直工作，耗电更多。出错后不自动待机，下一次按键会按普通方式录像，没有预录。待机会占用摄像头，不能和界面同时使用。
 - 按键录像用的是 `RECORD_PANEL_MODE` 对应的配置，不是界面里选择的配置，而且默认不开预览。启动本程序时设置的 `RECORD_APP_*` 环境变量会传给录像脚本，例如 `RECORD_APP_PREVIEW_ENABLE=1` 可以打开预览。
 - 开始录像前会停掉界面的空闲预览，录像结束后由界面重新启动。和界面同时使用还没有测试过。
 

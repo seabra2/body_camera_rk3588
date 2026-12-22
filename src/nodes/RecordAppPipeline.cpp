@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fstream>
 #include <memory>
 #include <string>
 
@@ -48,12 +49,12 @@ std::int64_t wallNowMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
 }
 
-std::string isoNow()
+std::string isoTime(std::int64_t wall_ms)
 {
-    const std::time_t now = std::time(nullptr);
+    const auto seconds = static_cast<std::time_t>(wall_ms / 1000);
     char buffer[64];
     struct tm local_tm {};
-    localtime_r(&now, &local_tm);
+    localtime_r(&seconds, &local_tm);
     return std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S%z", &local_tm) ? buffer : "";
 }
 
@@ -61,6 +62,12 @@ std::string isoNow()
 std::int64_t controlStartedAtMs()
 {
     return std::strtoll(envString("RECORD_APP_STARTED_AT_MS").c_str(), nullptr, 10);
+}
+
+// 大于 0 时先待机预录，由 record_app_control.sh standby 设置
+std::uint32_t prerollSeconds()
+{
+    return std::min(envUint("RECORD_APP_PREROLL_SEC", 0U), 30U);
 }
 
 // 由 MP4 路径得到同目录的其他文件名：a.mp4 -> a<suffix>
@@ -88,6 +95,10 @@ RecordOutputConfig makeOutputConfig(const DemoPipelineConfig &config, bool live_
     }
 
     output.mp4_path = envString("RECORD_APP_LIVE_MUX_OUTPUT", siblingPath(config, "_record_app_live_mux.mp4"));
+    output.preroll_seconds = prerollSeconds();
+    if (output.preroll_seconds > 0U) {
+        output.mp4_path.clear();  // 开始录像时才知道
+    }
     output.segment_seconds = envUint("RECORD_APP_SEGMENT_SEC", 180U);
     output.sync_interval_ms = static_cast<int>(std::min(envUint("RECORD_APP_SYNC_MS", 1000U), 60000U));
     output.rtsp_url = envString("RECORD_APP_RTSP_URL");
@@ -187,6 +198,9 @@ private:
     bool openPreview();
     bool openAi();
     bool openOutput();
+    void startCleaner(const std::string &mp4_path);
+    bool beginIfRequested();
+    void markStarted(std::int64_t preroll_ms);
     bool captureFrames();
     bool requiredBranchFailed() const;
     bool finish(bool ok);
@@ -199,6 +213,8 @@ private:
                                               envEnabled("RECORD_APP_RTSP_URL"));
     const bool ai_strict_ = envEnabled("RECORD_APP_AI_STRICT");  // 验证 AI 时使用：AI 出错就停止
     const std::string status_path_ = envString("RECORD_APP_STATUS_PATH");
+    const std::string active_path_ = envString("RECORD_APP_ACTIVE_FILE");  // 待机时，这个文件出现就开始录像，内容是录像路径
+    bool standby_ = live_mux_ && prerollSeconds() > 0U;
 
     VideoSourceNode source_;
     VideoPreprocessNode preprocess_;
@@ -227,9 +243,12 @@ private:
 
 RecordApp::RecordApp(const DemoPipelineConfig &config) : config_(config)
 {
-    status_.last_record_result = preview_only_ ? "none" : "running";
+    status_.last_record_result = preview_only_ || standby_ ? "none" : "running";
     status_.record_path = envString("RECORD_APP_LIVE_MUX_OUTPUT",
                                     config.enable_mp4_mux && config.mp4_output_path[0] ? config.mp4_output_path : config.output_path);
+    if (standby_) {
+        status_.record_path.clear();
+    }
     status_.audio_enabled = live_mux_ && !envEnabled("RECORD_APP_DISABLE_AUDIO");
     status_.container = live_mux_ || config.enable_mp4_mux ? "mp4" : mpp_encoder_codec_name(config.codec);
     status_.record_profile = envString("RECORD_APP_RECORD_PROFILE", "unknown");
@@ -376,14 +395,15 @@ bool RecordApp::openOutput()
     }
     status_.record_path = output_.recordPath();
     status_.rtsp_url = output_.rtspUrl();
-    if (live_mux_) {
-        StorageCleanerConfig cleaner;
-        cleaner.mp4_path = makeOutputConfig(config_, live_mux_).mp4_path;
-        cleaner.min_free_bytes = std::uint64_t{envUint("RECORD_APP_LOOP_MIN_FREE_MB", 0U)} * 1024U * 1024U;
-        cleaner_.start(cleaner);
+    if (standby_) {
+        std::printf("record_app: standby, keeping last %u seconds in memory\n", prerollSeconds());
+    } else {
+        if (live_mux_) {
+            startCleaner(makeOutputConfig(config_, live_mux_).mp4_path);
+        }
+        std::printf("record_app: recording to %s, codec=%s\n", output_.recordPath().c_str(),
+                    mpp_encoder_codec_name(config_.codec));
     }
-    std::printf("record_app: recording to %s, codec=%s\n", output_.recordPath().c_str(),
-                mpp_encoder_codec_name(config_.codec));
 
     record_branch_.start([this, write_packet](const media::MediaFrame &frame, bool is_last) {
         const std::int64_t start_ms = StageProfiler::nowMs();
@@ -397,6 +417,45 @@ bool RecordApp::openOutput()
     return true;
 }
 
+void RecordApp::startCleaner(const std::string &mp4_path)
+{
+    StorageCleanerConfig cleaner;
+    cleaner.mp4_path = mp4_path;
+    cleaner.min_free_bytes = std::uint64_t{envUint("RECORD_APP_LOOP_MIN_FREE_MB", 0U)} * 1024U * 1024U;
+    cleaner_.start(cleaner);
+}
+
+// 待机时每帧检查一次。返回 false 表示要求开始录像，但没能开始
+bool RecordApp::beginIfRequested()
+{
+    std::ifstream file(active_path_);
+    std::string path;
+    if (!standby_ || !std::getline(file, path) || path.empty()) {
+        return true;
+    }
+    standby_ = false;
+    status_.last_record_result = "running";
+    if (!output_.begin(path)) {
+        std::fprintf(stderr, "record_app: cannot start recording to %s\n", path.c_str());
+        return false;
+    }
+    status_.record_path = output_.recordPath();
+    startCleaner(path);
+    markStarted(output_.prerollMs());
+    std::printf("record_app: recording to %s, codec=%s preroll_ms=%lld\n", output_.recordPath().c_str(),
+                mpp_encoder_codec_name(config_.codec), static_cast<long long>(output_.prerollMs()));
+    return true;
+}
+
+// 录像从现在往前 preroll_ms 开始
+void RecordApp::markStarted(std::int64_t preroll_ms)
+{
+    capture_started_ms_ = wallNowMs() - preroll_ms;
+    status_.recording_active = true;
+    status_.capture_started_at = isoTime(capture_started_ms_);
+    status_.preroll_ms = preroll_ms;
+}
+
 bool RecordApp::requiredBranchFailed() const
 {
     return record_branch_.failed() || (preview_only_ && preview_branch_.failed()) || (ai_strict_ && ai_branch_.failed());
@@ -405,8 +464,7 @@ bool RecordApp::requiredBranchFailed() const
 // 采集循环，运行在主线程。正常结束或收到停止信号时返回 true。
 bool RecordApp::captureFrames()
 {
-    const std::uint32_t limit = preview_only_ ? 0U : config_.frame_count;  // 0 表示一直录
-    const char *const message = preview_only_ ? "空闲预览中" : "录像中";
+    const std::uint32_t limit = preview_only_ || standby_ ? 0U : config_.frame_count;  // 0 表示一直录
     const std::int64_t control_started_ms = controlStartedAtMs();
     std::int64_t last_status_ms = 0;
 
@@ -418,6 +476,10 @@ bool RecordApp::captureFrames()
             return true;
         }
         if (requiredBranchFailed()) {
+            return false;
+        }
+        const bool was_standby = standby_;
+        if (!beginIfRequested()) {
             return false;
         }
 
@@ -452,24 +514,21 @@ bool RecordApp::captureFrames()
         if (preview_opened_) {
             preview_branch_.push(frame);
         }
-        if (ai_opened_ && i % ai_interval_ == 0U) {
+        if (ai_opened_ && !standby_ && i % ai_interval_ == 0U) {
             ai_branch_.push(frame);
         }
         const std::int64_t now_ms = StageProfiler::nowMs();
         profiler_.recordStage("fanout", fanout_ms, now_ms);
         profiler_.endFrame();
 
-        if (i == 0U) {
-            capture_started_ms_ = wallNowMs();
-            if (!preview_only_) {
-                status_.recording_active = true;
-                status_.capture_started_at = isoNow();
-                status_.startup_latency_ms =
-                    control_started_ms > 0 ? std::max<std::int64_t>(0, capture_started_ms_ - control_started_ms) : 0;
-            }
+        if (i == 0U && !preview_only_ && !was_standby) {
+            markStarted(0);
+            status_.startup_latency_ms =
+                control_started_ms > 0 ? std::max<std::int64_t>(0, capture_started_ms_ - control_started_ms) : 0;
         }
-        if (i == 0U || now_ms - last_status_ms >= 1000) {
-            updateStatus("running", "capturing", message);
+        if (i == 0U || was_standby != standby_ || now_ms - last_status_ms >= 1000) {
+            updateStatus("running", "capturing",
+                         preview_only_ ? "空闲预览中" : standby_ ? "待机中，正在预录" : "录像中");
             last_status_ms = now_ms;
         }
     }
@@ -527,7 +586,7 @@ bool RecordApp::finish(bool ok)
                     static_cast<unsigned long long>(writer.bytes), static_cast<unsigned long long>(writer.packets),
                     writer.packets > 0U ? writer.write_total_ms / static_cast<double>(writer.packets) : 0.0,
                     writer.write_max_ms, static_cast<unsigned long long>(writer.write_over_100ms), writer.max_queued_bytes);
-        if (ok) {
+        if (ok && !standby_) {
             std::printf("record_app: output path: %s\n", output_.recordPath().c_str());
         }
     }
@@ -553,9 +612,9 @@ bool RecordApp::finish(bool ok)
     preview_.close();
 
     if (ok) {
-        status_.last_record_result = preview_only_ ? "none" : g_stop_requested ? "stopped" : "completed";
+        status_.last_record_result = preview_only_ || standby_ ? "none" : g_stop_requested ? "stopped" : "completed";
         updateStatus("stopped", "stopped",
-                     preview_only_ ? "空闲预览已停止" : g_stop_requested ? "录像已停止并保存" : "录像完成");
+                     preview_only_ ? "空闲预览已停止" : standby_ ? "待机已停止" : g_stop_requested ? "录像已停止并保存" : "录像完成");
     } else {
         status_.last_record_result = "failed";
         status_.error_code = preview_only_ ? "PREVIEW_ONLY_FAILED" : "RECORD_APP_FAILED";
@@ -569,7 +628,9 @@ void RecordApp::updateStatus(const char *state, const char *startup_state, const
 {
     const bool preview_running = preview_opened_ && !preview_branch_.failed();
 
-    status_.state = state;
+    // 待机时没有在录像，界面和按键程序要按空闲处理
+    const bool ended = std::strcmp(state, "stopped") == 0 || std::strcmp(state, "error") == 0;
+    status_.state = standby_ && !ended ? "standby" : state;
     status_.startup_state = startup_state;
     status_.last_record_message = message;
     if (preview_opened_) {

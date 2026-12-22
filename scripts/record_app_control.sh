@@ -13,7 +13,9 @@ PID_FILE="$CONTROL_DIR/record_app.pid"
 STOP_FILE="$CONTROL_DIR/record_app.stop_requested"  # 存在表示用户要求停止，而不是录满时长
 LAST_LOG_FILE="$CONTROL_DIR/record_app.last_log"    # 最近一次录像的日志路径
 # 开始录像时写入录像路径，写完结果后删除。断电重启后它还在，说明上一次录像没有收尾
+# 待机时由 start 写入，录像程序看到它出现就开始录像
 export RECORD_APP_ACTIVE_FILE="$CONTROL_DIR/record_app.active"
+STANDBY_FILE="$CONTROL_DIR/record_app.standby"      # 待机时存在，内容是录像模式
 STOP_TIMEOUT_SEC="${RECORD_APP_STOP_TIMEOUT_SEC:-8}"
 STOP_LIMIT_SEC=25  # 界面最多等停止命令 30 秒
 export RECORD_APP_STATUS_PATH="${RECORD_APP_STATUS_PATH:-$ROOT_DIR/media/test_output/record_app_status.json}"
@@ -21,12 +23,16 @@ export RECORD_APP_STATUS_PATH="${RECORD_APP_STATUS_PATH:-$ROOT_DIR/media/test_ou
 usage() {
   cat >&2 <<EOF_USAGE
 usage: $0 start [base|osd|rga720|rga720-osd|usb] [seconds]
-       $0 stop
+       $0 standby [base|osd|rga720|rga720-osd|usb]
+                    待机：摄像头和编码器一直工作，在内存中保留最近几秒。之后用相同的模式 start，
+                    录像开头会带上这几秒。这样开始的录像总是录到 stop 为止
+       $0 stop      停止录像或待机
        $0 status
        $0 mark      把正在录的分段和前一段标记为重点，循环覆盖时不删除
 
 env:
   RECORD_APP_RECORD_MODE=duration|manual   manual 表示录到 stop 为止
+  RECORD_APP_PREROLL_SEC=10                待机时保留的秒数，1 到 30
   RECORD_APP_STATUS_PATH=$RECORD_APP_STATUS_PATH
   RECORD_APP_CONTROL_DIR=$CONTROL_DIR
   RECORD_APP_STOP_TIMEOUT_SEC=$STOP_TIMEOUT_SEC   超过这么久没停下来就再发一次 SIGTERM
@@ -53,31 +59,107 @@ supervisor_pid() {
 is_running() {
   local pid
   pid="$(supervisor_pid)"
-  [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")" == *"record_app_control.sh "@(start|supervise)* ]]
+  [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")" == *"record_app_control.sh "@(start|standby|supervise)* ]]
 }
 
 stop_result() {
   if [[ -f "$STOP_FILE" ]]; then echo stopped; else echo completed; fi
 }
 
+default_output() {
+  echo "$ROOT_DIR/media/test_output/record_app_manual_$(date +%Y%m%d_%H%M%S).mp4"
+}
+
 start() {
-  local log pid
+  if is_running && [[ -f "$STANDBY_FILE" ]]; then
+    if [[ "${RECORD_APP_RECORD_MODE:-duration}" == manual && "$(cat "$STANDBY_FILE")" == "$1" ]]; then
+      begin_from_standby
+      return
+    fi
+    echo "record_app_control: standby does not match this recording, restarting"
+    stop || return 1
+  fi
   if is_running; then
     echo "record_app_control: already running pid=$(supervisor_pid)"
     return 0
   fi
 
+  unset RECORD_APP_PREROLL_SEC
+  prepare
+  if [[ "${RECORD_APP_RECORD_MODE:-duration}" == manual && -z "${RECORD_APP_LIVE_MUX_OUTPUT:-}" ]]; then
+    RECORD_APP_LIVE_MUX_OUTPUT="$(default_output)"
+    export RECORD_APP_LIVE_MUX_OUTPUT
+  fi
+  update_status starting
+  launch "$@"
+}
+
+standby() {
+  export RECORD_APP_PREROLL_SEC="${RECORD_APP_PREROLL_SEC:-10}" RECORD_APP_RECORD_MODE=manual
+  if [[ ! "$RECORD_APP_PREROLL_SEC" =~ ^[0-9]{1,2}$ ]] || ((10#$RECORD_APP_PREROLL_SEC < 1 || 10#$RECORD_APP_PREROLL_SEC > 30)); then
+    echo "record_app_control: RECORD_APP_PREROLL_SEC must be 1 to 30: $RECORD_APP_PREROLL_SEC" >&2
+    return 1
+  fi
+  if is_running; then
+    echo "record_app_control: already running pid=$(supervisor_pid)"
+    return 0
+  fi
+  unset RECORD_APP_LIVE_MUX_OUTPUT  # 开始录像时才决定
+  prepare
+  echo "$1" >"$STANDBY_FILE"
+  update_status standby
+  launch "$@"
+}
+
+# 让待机中的程序开始录像
+begin_from_standby() {
+  local output="${RECORD_APP_LIVE_MUX_OUTPUT:-$(default_output)}" file
+  [[ "$output" == /* ]] || output="$ROOT_DIR/$output"
+  if [[ "$output" != *.mp4 ]]; then
+    echo "record_app_control: output must end with .mp4: $output" >&2
+    return 1
+  fi
+  for file in "$output" "${output%.mp4}"_part*.mp4; do
+    if [[ -e "$file" ]]; then
+      echo "record_app_control: refuse to overwrite $file" >&2
+      return 1
+    fi
+  done
+
+  rm -f "$STANDBY_FILE"
+  # 要写到磁盘，断电后才能找到这次录像
+  echo "$output" >"$RECORD_APP_ACTIVE_FILE.tmp"
+  sync "$RECORD_APP_ACTIVE_FILE.tmp"
+  mv "$RECORD_APP_ACTIVE_FILE.tmp" "$RECORD_APP_ACTIVE_FILE"
+  sync "$CONTROL_DIR"
+
+  for _ in {1..100}; do
+    if grep -q '"recording_active": *true' "$RECORD_APP_STATUS_PATH" 2>/dev/null; then
+      echo "record_app_control: started from standby pid=$(supervisor_pid) output=$output"
+      return 0
+    fi
+    is_running || break
+    sleep 0.1
+  done
+  tail -n 80 "$(cat "$LAST_LOG_FILE")" >&2
+  echo "record_app_control: standby did not start recording" >&2
+  stop || true
+  return 1
+}
+
+# 启动录像或待机之前：处理上一次没有收尾的录像，清掉旧的标记
+prepare() {
   mkdir -p "$CONTROL_DIR" "$(dirname "$RECORD_APP_STATUS_PATH")"
   if [[ -f "$RECORD_APP_ACTIVE_FILE" ]]; then
     echo "record_app_control: recovering interrupted recording $(cat "$RECORD_APP_ACTIVE_FILE")"
     refresh
   fi
-  rm -f "$STOP_FILE"
-  if [[ "${RECORD_APP_RECORD_MODE:-duration}" == manual && -z "${RECORD_APP_LIVE_MUX_OUTPUT:-}" ]]; then
-    export RECORD_APP_LIVE_MUX_OUTPUT="$ROOT_DIR/media/test_output/record_app_manual_$(date +%Y%m%d_%H%M%S).mp4"
-  fi
-  update_status starting
+  rm -f "$STOP_FILE" "$STANDBY_FILE"
+}
 
+# 在后台启动监护进程
+launch() {
+  local log pid
   log="$CONTROL_DIR/record_app_$(date +%Y%m%d_%H%M%S).log"
   echo "$log" >"$LAST_LOG_FILE"
   RECORD_APP_STARTED_AT_MS="$(date +%s%3N)" setsid "$SELF" supervise "$@" >"$log" 2>&1 </dev/null &
@@ -167,7 +249,7 @@ status() {
 command="${1:-status}"
 shift || true
 case "$command" in
-  start | supervise) "$command" "${1:-base}" "${2:-10}" ;;
+  start | standby | supervise) "$command" "${1:-base}" "${2:-10}" ;;
   stop | status | mark) "$command" ;;
   -h | --help | help) usage ;;
   *)

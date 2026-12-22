@@ -10,7 +10,7 @@ namespace {
 // 停止优先于录像，录像优先于启动：三个字段不是同时更新的，按这个顺序不会来回跳
 Phase derivePhase(const QString &state, const QString &startup, bool recording_active)
 {
-    if (state == "stopped" || state == "idle") {
+    if (state == "stopped" || state == "idle" || state == "standby") {  // standby：待机预录，还没有开始录像
         return Phase::Idle;
     }
     if (state != "starting" && state != "running" && state != "recording" && state != "stopping") {

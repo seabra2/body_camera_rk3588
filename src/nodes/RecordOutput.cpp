@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -18,6 +19,9 @@ namespace {
 constexpr std::size_t kRecordQueueBytes = 64U * 1024U * 1024U;
 // 队列满后，编码线程最多再等这么久
 constexpr int kRecordPushTimeoutMs = 15000;
+// 预录最多占用的内存。要小于上面的队列，开始录像时才能一次放进去
+constexpr std::size_t kPrerollBytes = kRecordQueueBytes / 2U;
+constexpr std::uint32_t kAacFrameSamples = 1024U;
 // 推流队列只留约 3 秒数据，积压更多说明网络跟不上，继续排队只会增加延迟
 constexpr std::size_t kRtspQueueSeconds = 3U;
 constexpr std::size_t kRtspMinQueueBytes = 1024U * 1024U;
@@ -70,15 +74,18 @@ RecordOutput::~RecordOutput()
 
 bool RecordOutput::open(const RecordOutputConfig &config)
 {
-    if (opened_ || (config.raw_path.empty() && config.mp4_path.empty())) {
+    const bool no_file = config.raw_path.empty() && config.mp4_path.empty();
+    if (opened_ || no_file != (config.preroll_seconds > 0U)) {
         errno = EINVAL;
         return false;
     }
     config_ = config;
-    if (config.mp4_path.empty()) {
-        record_path_ = config.raw_path;
-    } else {
-        record_path_ = config.segment_seconds > 0U ? segmentPath(config.mp4_path, 0U) : config.mp4_path;
+    record_path_ = config.raw_path;
+    if (config.preroll_seconds > 0U) {
+        const std::uint32_t rate = std::max(config.audio.sample_rate, 1U);
+        preroll_ = PrerollBuffer(std::chrono::seconds(config.preroll_seconds), kPrerollBytes,
+                                 std::chrono::microseconds(1000000ULL * kAacFrameSamples / rate));
+        waiting_ = true;
     }
 
     if (!config.raw_path.empty()) {
@@ -95,15 +102,8 @@ bool RecordOutput::open(const RecordOutputConfig &config)
             return false;
         }
     }
-    if (!config.mp4_path.empty()) {
-        if (!createParentDir(config.mp4_path)) {
-            std::fprintf(stderr, "record_app: cannot create directory for %s: %s\n", config.mp4_path.c_str(), std::strerror(errno));
-            return false;
-        }
-        // 同名的旧分段要先删掉，否则会被当成这次录的
-        for (unsigned i = 0; config.segment_seconds > 0U && ::unlink(segmentPath(config.mp4_path, i).c_str()) == 0; ++i) {
-        }
-        mp4_ = std::make_unique<FfmpegMuxer>(kRecordQueueBytes);
+    if (!config.mp4_path.empty() && !openMp4()) {
+        return false;
     }
 
     opened_ = true;
@@ -120,7 +120,54 @@ bool RecordOutput::open(const RecordOutputConfig &config)
         audio_ok_ = false;
         std::fprintf(stderr, "record_app: microphone unavailable, recording video only\n");
     }
-    startMuxers(false);
+    if (!waiting_) {
+        startMuxers(false);
+    }
+    return !local_failed_;
+}
+
+bool RecordOutput::openMp4()
+{
+    const std::string &path = config_.mp4_path;
+    if (!createParentDir(path)) {
+        std::fprintf(stderr, "record_app: cannot create directory for %s: %s\n", path.c_str(), std::strerror(errno));
+        return false;
+    }
+    record_path_ = config_.segment_seconds > 0U ? segmentPath(path, 0U) : path;
+    // 同名的旧分段要先删掉，否则会被当成这次录的
+    for (unsigned i = 0; config_.segment_seconds > 0U && ::unlink(segmentPath(path, i).c_str()) == 0; ++i) {
+    }
+    mp4_ = std::make_unique<FfmpegMuxer>(kRecordQueueBytes);
+    return true;
+}
+
+bool RecordOutput::begin(const std::string &mp4_path)
+{
+    std::lock_guard<std::mutex> lock(start_mutex_);
+    if (!waiting_ || finished_ || mp4_path.empty()) {
+        errno = EINVAL;
+        return false;
+    }
+    config_.mp4_path = mp4_path;
+    if (!openMp4()) {
+        local_failed_ = true;
+        return false;
+    }
+
+    const PrerollBuffer::Content content = preroll_.take(PrerollBuffer::Clock::now());
+    preroll_ms_ = content.duration.count();
+    for (const PacketBuffer &packet : content.video) {
+        mp4_->video().push(packet, 0);  // 队列比预录缓冲大，一定放得下
+    }
+    waiting_ = false;
+    if (!audio_ok_) {
+        startMuxers(false);
+    } else if (!content.audio.empty()) {
+        startMuxers(true);
+        for (const PacketBuffer &packet : content.audio) {
+            mp4_->audio().push(packet, kRecordPushTimeoutMs);
+        }
+    }  // 麦克风还没有送来声音时，和普通录像一样等第一帧音频
     return !local_failed_;
 }
 
@@ -162,8 +209,15 @@ void RecordOutput::startMuxers(bool with_audio)
 
 void RecordOutput::onAudioFrame(const PacketBuffer &packet)
 {
-    if (!muxers_started_) {
-        startMuxers(true);
+    {
+        std::lock_guard<std::mutex> lock(start_mutex_);
+        if (waiting_) {
+            preroll_.addAudio(packet, PrerollBuffer::Clock::now());
+            return;
+        }
+        if (!muxers_started_) {
+            startMuxers(true);
+        }
     }
     if (mp4_) {
         mp4_->audio().push(packet, kRecordPushTimeoutMs);
@@ -177,9 +231,15 @@ void RecordOutput::onAudioEnd()
         audio_ok_ = false;
         std::fprintf(stderr, "record_app: microphone failed, recording continues without audio\n");
     }
-    if (!muxers_started_) {
-        startMuxers(false);
-        return;
+    {
+        std::lock_guard<std::mutex> lock(start_mutex_);
+        if (waiting_) {
+            return;
+        }
+        if (!muxers_started_) {
+            startMuxers(false);
+            return;
+        }
     }
     // 关闭音频管道，让 ffmpeg 知道不会再有音频，继续封装视频
     if (mp4_) {
@@ -201,6 +261,13 @@ bool RecordOutput::writeVideo(const media::EncodedVideoPacket &packet)
     // 编码器的缓冲在回调返回后就会被复用，这里复制一次，之后各路输出共享
     const auto *data = static_cast<const std::uint8_t *>(packet.data);
     const PacketBuffer buffer = std::make_shared<const std::vector<std::uint8_t>>(data, data + packet.size);
+    {
+        std::lock_guard<std::mutex> lock(start_mutex_);
+        if (waiting_) {
+            preroll_.addVideo(buffer, packet.keyframe, PrerollBuffer::Clock::now());
+            return true;
+        }
+    }
 
     if ((raw_ && !raw_->push(buffer, kRecordPushTimeoutMs)) ||
         (mp4_ && !mp4_->video().push(buffer, kRecordPushTimeoutMs))) {
@@ -219,6 +286,10 @@ bool RecordOutput::finish()
     finished_ = true;
 
     audio_.stop();
+    if (waiting_) {  // 一直没有开始录像，没有文件需要保存
+        result_ = !local_failed_;
+        return result_;
+    }
     const bool raw_ok = !raw_ || raw_->finish();
     const bool mp4_ok = !mp4_ || mp4_->finish(-1);
     const bool synced = syncer_.finish();  // 写盘出错说明磁盘上的数据可能不完整

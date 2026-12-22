@@ -106,7 +106,8 @@ std::string RuntimeStatus::toJson() const
         .add("recording_active", recording_active)
         .add("capture_started_at", capture_started_at)
         .add("recording_elapsed_ms", recording_elapsed_ms)
-        .add("startup_latency_ms", startup_latency_ms);
+        .add("startup_latency_ms", startup_latency_ms)
+        .add("preroll_ms", preroll_ms);
     return json.str();
 }
 

@@ -76,6 +76,7 @@ OUTPUT_CPP_SRCS := \
 	src/nodes/DiskSyncer.cpp \
 	src/nodes/FfmpegMuxer.cpp \
 	src/nodes/PacketWriter.cpp \
+	src/nodes/PrerollBuffer.cpp \
 	src/nodes/ProcessNode.cpp \
 	src/nodes/RecordOutput.cpp \
 	src/nodes/RtspOutput.cpp
@@ -163,6 +164,11 @@ TEST_MPP_ENCODER_SRCS := \
 	tests/fake_mpp.c \
 	src/min_demo/mpp_encoder.c \
 	src/min_demo/v4l2_capture.c
+# 整个录像流程，只把摄像头和编码器换成测试里的假实现；需要真实的 ffmpeg，带 libx264
+TEST_RECORD_PIPELINE_SRCS := \
+	tests/test_record_pipeline.cpp \
+	$(filter-out src/app/%,$(RECORD_APP_CPP_SRCS))
+TEST_RECORD_PIPELINE_C_SRCS := $(filter-out src/min_demo/v4l2_capture.c src/min_demo/mpp_encoder.c,$(NODE_PIPELINE_C_SRCS))
 # 用 tests/fake_rknn.cpp 代替真实的 RKNN 运行库，头文件用 third_party 中自带的
 TEST_AI_SRCS := \
 	tests/test_ai.cpp \
@@ -194,6 +200,7 @@ TEST_V4L2_CAPTURE_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_V4L2_CAPTURE_SR
 TEST_RECORD_OUTPUT_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_RECORD_OUTPUT_SRCS)) $(OBJ_DIR)/src/utils.o
 TEST_STORAGE_CLEANER_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_STORAGE_CLEANER_SRCS))
 TEST_SEGMENT_RECORDING_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_SEGMENT_RECORDING_SRCS)) $(OBJ_DIR)/src/utils.o
+TEST_RECORD_PIPELINE_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_RECORD_PIPELINE_SRCS)) $(patsubst %.c,$(OBJ_DIR)/%.o,$(TEST_RECORD_PIPELINE_C_SRCS))
 TEST_FRAME_WORKER_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_FRAME_WORKER_SRCS))
 TEST_RECORD_PANEL_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_RECORD_PANEL_SRCS))
 TEST_PREVIEW_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_PREVIEW_SRCS)) $(OBJ_DIR)/src/min_demo/preview_image.o $(OBJ_DIR)/src/min_demo/osd_overlay.o
@@ -202,9 +209,9 @@ TEST_AI_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/fake_rknn/%.o,$(TEST_AI_SRCS)) $(OBJ
 FRONTEND_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(FRONTEND_SRCS)) $(patsubst %.hpp,$(OBJ_DIR)/%.moc.o,$(FRONTEND_MOC_HEADERS))
 QT_FRONTEND_OBJS := $(OBJ_DIR)/src/app/qt_frontend_main.o $(FRONTEND_OBJS)
 TEST_FRONTEND_OBJS := $(OBJ_DIR)/tests/test_frontend.o $(FRONTEND_OBJS)
-DEPS := $(RECORD_APP_OBJS:.o=.d) $(AI_OFFLINE_DETECT_OBJS:.o=.d) $(RECORD_PANEL_APP_OBJS:.o=.d) $(FAKE_PRODUCER_OBJS:.o=.d) $(TEST_CONFIG_OBJS:.o=.d) $(TEST_PREPROCESS_OBJS:.o=.d) $(TEST_V4L2_CAPTURE_OBJS:.o=.d) $(TEST_RECORD_OUTPUT_OBJS:.o=.d) $(TEST_MPP_ENCODER_OBJS:.o=.d) $(TEST_SEGMENT_RECORDING_OBJS:.o=.d) $(TEST_STORAGE_CLEANER_OBJS:.o=.d) $(TEST_FRAME_WORKER_OBJS:.o=.d) $(TEST_RECORD_PANEL_OBJS:.o=.d) $(TEST_PREVIEW_OBJS:.o=.d) $(TEST_AI_OBJS:.o=.d) $(QT_FRONTEND_OBJS:.o=.d) $(TEST_FRONTEND_OBJS:.o=.d)
+DEPS := $(RECORD_APP_OBJS:.o=.d) $(AI_OFFLINE_DETECT_OBJS:.o=.d) $(RECORD_PANEL_APP_OBJS:.o=.d) $(FAKE_PRODUCER_OBJS:.o=.d) $(TEST_CONFIG_OBJS:.o=.d) $(TEST_PREPROCESS_OBJS:.o=.d) $(TEST_V4L2_CAPTURE_OBJS:.o=.d) $(TEST_RECORD_OUTPUT_OBJS:.o=.d) $(TEST_MPP_ENCODER_OBJS:.o=.d) $(TEST_SEGMENT_RECORDING_OBJS:.o=.d) $(TEST_STORAGE_CLEANER_OBJS:.o=.d) $(TEST_RECORD_PIPELINE_OBJS:.o=.d) $(TEST_FRAME_WORKER_OBJS:.o=.d) $(TEST_RECORD_PANEL_OBJS:.o=.d) $(TEST_PREVIEW_OBJS:.o=.d) $(TEST_AI_OBJS:.o=.d) $(QT_FRONTEND_OBJS:.o=.d) $(TEST_FRONTEND_OBJS:.o=.d)
 
-.PHONY: all record_app ai_offline_detect qt_frontend record_panel_app fake_producer test_config test_v4l2_capture test_preprocess test_record_output test_segment_recording test_storage_cleaner test_mpp_encoder test_frame_worker test_preview test_ai test_record_panel test_frontend test_scripts clean
+.PHONY: all record_app ai_offline_detect qt_frontend record_panel_app fake_producer test_config test_v4l2_capture test_preprocess test_record_output test_segment_recording test_storage_cleaner test_record_pipeline test_mpp_encoder test_frame_worker test_preview test_ai test_record_panel test_frontend test_scripts clean
 
 all: fake_producer record_app
 
@@ -219,7 +226,7 @@ record_panel_app: $(BIN_DIR)/record_panel_app
 fake_producer: $(BIN_DIR)/fake_producer
 
 # 以下各项编译后直接运行
-test_config test_v4l2_capture test_preprocess test_record_output test_segment_recording test_storage_cleaner test_mpp_encoder test_frame_worker test_preview test_ai test_record_panel: %: $(BIN_DIR)/%
+test_config test_v4l2_capture test_preprocess test_record_output test_segment_recording test_storage_cleaner test_record_pipeline test_mpp_encoder test_frame_worker test_preview test_ai test_record_panel: %: $(BIN_DIR)/%
 	./$<
 
 test_scripts:
@@ -290,6 +297,10 @@ $(BIN_DIR)/test_storage_cleaner: $(TEST_STORAGE_CLEANER_OBJS)
 $(BIN_DIR)/test_segment_recording: $(TEST_SEGMENT_RECORDING_OBJS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) -lpthread
+
+$(BIN_DIR)/test_record_pipeline: $(TEST_RECORD_PIPELINE_OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) $(LDLIBS_PREVIEW) $(LDLIBS_RGA) $(LDLIBS_DETECTOR)
 
 $(BIN_DIR)/test_frame_worker: $(TEST_FRAME_WORKER_OBJS)
 	@mkdir -p $(dir $@)

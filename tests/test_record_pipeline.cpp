@@ -1,0 +1,399 @@
+// 录像程序整个流程的测试：普通录像、待机预录、待机中直接停止、开始录像失败。
+// 摄像头和编码器用假的代替（编码器依次送出事先编好的画面），其余是真实代码和真实的 ffmpeg（要带 libx264）。
+
+#include "media/AnnexB.hpp"
+#include "nodes/RecordAppPipeline.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <new>
+#include <string>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+extern "C" {
+#include "min_demo/mpp_encoder.h"
+#include "min_demo/v4l2_capture.h"
+}
+
+namespace {
+
+using Bytes = std::vector<std::uint8_t>;
+using Clock = std::chrono::steady_clock;
+
+constexpr int kFps = 30;
+constexpr std::uint32_t kWidth = 320;
+constexpr std::uint32_t kHeight = 240;
+
+struct Shared {
+    std::atomic<int> checks{0};
+    std::atomic<int> failures{0};
+};
+Shared *g_shared = nullptr;
+std::string g_dir;
+std::vector<Bytes> g_frames;  // 编好的画面，每 30 帧一个关键帧
+
+#define CHECK(condition)                                                     \
+    do {                                                                     \
+        ++g_shared->checks;                                                  \
+        if (!(condition)) {                                                  \
+            ++g_shared->failures;                                            \
+            std::printf("FAIL %s:%d: %s\n", __func__, __LINE__, #condition); \
+        }                                                                    \
+    } while (0)
+
+void sleepMs(int ms)
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
+bool waitUntil(const std::function<bool()> &condition, int timeout_ms = 10000)
+{
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (!condition()) {
+        if (Clock::now() > deadline) {
+            return false;
+        }
+        sleepMs(10);
+    }
+    return true;
+}
+
+std::string run(const std::string &command)
+{
+    std::string text;
+    char buffer[4096];
+    FILE *pipe = ::popen((command + " 2>&1").c_str(), "r");
+    if (!pipe) {
+        return "popen failed";
+    }
+    for (std::size_t count = 0; (count = std::fread(buffer, 1, sizeof(buffer), pipe)) > 0U;) {
+        text.append(buffer, count);
+    }
+    const int status = ::pclose(pipe);
+    return status == 0 ? text : text + "exit status " + std::to_string(status);
+}
+
+std::string readText(const std::string &path)
+{
+    std::ifstream file(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+bool exists(const std::string &path)
+{
+    return ::access(path.c_str(), F_OK) == 0;
+}
+
+bool makeFrames()
+{
+    const std::string path = g_dir + "/source.h264";
+    const std::string error = run("ffmpeg -nostdin -v error -f lavfi -i testsrc2=s=320x240:r=30:d=8 -pix_fmt yuv420p -c:v libx264 "
+                                  "-preset ultrafast -x264-params keyint=30:scenecut=0:bframes=0:aud=1 -f h264 " + path);
+    if (!error.empty()) {
+        std::printf("cannot create source video: %s\n", error.c_str());
+        return false;
+    }
+    const std::string text = readText(path);
+    const Bytes data(text.begin(), text.end());
+    const std::uint8_t delimiter[5] = {0, 0, 0, 1, 9};
+    auto begin = std::search(data.begin(), data.end(), delimiter, delimiter + 5);
+    while (begin != data.end()) {
+        const auto end = std::search(begin + 5, data.end(), delimiter, delimiter + 5);
+        g_frames.emplace_back(begin, end);
+        begin = end;
+    }
+    return g_frames.size() == 240U;
+}
+
+// ---------- 在子进程中运行录像程序 ----------
+
+class App {
+public:
+    App(const std::string &name, int frame_count, int preroll_seconds) : dir_(g_dir + "/" + name)
+    {
+        ::mkdir(dir_.c_str(), 0755);
+        std::ofstream(dir_ + "/app.conf") << "DEVICE=/dev/fake\nWIDTH=320\nHEIGHT=240\nFPS=30\nPIXEL_FORMAT=NV12\nCODEC=h264\n"
+                                             "BITRATE=1000000\nGOP=30\nPREVIEW_ENABLE=0\nFRAME_COUNT=" << frame_count
+                                          << "\nOUTPUT_PATH=" << dir_ << "/raw.h264\nMP4_OUTPUT_PATH=" << dir_ << "/raw.mp4\n";
+        std::fflush(stdout);
+        pid_ = ::fork();
+        if (pid_ == 0) {
+            ::setenv("RECORD_APP_LIVE_MUX", "1", 1);
+            ::setenv("RECORD_APP_STATUS_PATH", (dir_ + "/status.json").c_str(), 1);
+            ::setenv("RECORD_APP_ACTIVE_FILE", active().c_str(), 1);
+            if (preroll_seconds > 0) {
+                ::setenv("RECORD_APP_PREROLL_SEC", std::to_string(preroll_seconds).c_str(), 1);
+            } else {
+                ::setenv("RECORD_APP_LIVE_MUX_OUTPUT", mp4().c_str(), 1);
+            }
+            if (!std::freopen((dir_ + "/log").c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
+                ::_exit(99);
+            }
+            const int code = nodes::runRecordAppPipeline((dir_ + "/app.conf").c_str());
+            std::fflush(stdout);
+            ::_exit(code);
+        }
+    }
+
+    std::string mp4() const { return dir_ + "/a.mp4"; }
+    std::string segment() const { return dir_ + "/a_part000.mp4"; }
+    std::string active() const { return dir_ + "/active"; }
+
+    void requestStart(const std::string &path) const
+    {
+        std::ofstream(active() + ".tmp") << path << "\n";
+        CHECK(std::rename((active() + ".tmp").c_str(), active().c_str()) == 0);
+    }
+
+    // 状态文件中一项的值，字符串不带引号
+    std::string field(const std::string &key) const
+    {
+        const std::string json = readText(dir_ + "/status.json");
+        std::size_t pos = json.find("\"" + key + "\"");
+        pos = pos == std::string::npos ? pos : json.find(':', pos);
+        pos = pos == std::string::npos ? pos : json.find_first_not_of(" \"", pos + 1U);
+        return pos == std::string::npos ? "" : json.substr(pos, json.find_first_of("\",}\n", pos) - pos);
+    }
+
+    // 返回退出码，被信号结束时返回 -1
+    int stop(int signal = SIGINT) const
+    {
+        int status = 0;
+        if (signal > 0) {
+            ::kill(pid_, signal);
+        }
+        return ::waitpid(pid_, &status, 0) == pid_ && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+
+private:
+    std::string dir_;
+    pid_t pid_ = -1;
+};
+
+int videoFrames(const std::string &path)
+{
+    return std::atoi(run("ffprobe -v error -count_packets -show_entries stream=nb_read_packets -of csv=p=0 -select_streams v " + path).c_str());
+}
+
+double streamSeconds(const std::string &path, const char *stream)
+{
+    // 分片 MP4 的头里没有时长，用最后一包的时间
+    const std::string times = run(std::string("ffprobe -v error -show_entries packet=pts_time -of csv=p=0 -select_streams ") + stream +
+                                  " " + path + " | sort -n | tail -n 1");
+    return std::atof(times.c_str());
+}
+
+std::string decodeErrors(const std::string &path)
+{
+    return run("ffmpeg -nostdin -v error -i " + path + " -f null -");
+}
+
+// ---------- 测试 ----------
+
+void testNormalRecording()
+{
+    const App app("normal", 75, 0);
+    CHECK(app.stop(0) == 0);
+    CHECK(app.field("state") == "stopped" && app.field("last_record_result") == "completed");
+    CHECK(app.field("preroll_ms") == "0" && app.field("segment_count") == "1" && app.field("audio_status") == "ok");
+    CHECK(videoFrames(app.segment()) == 75 && decodeErrors(app.segment()).empty());
+}
+
+// 待机 4 秒多再开始，录像要从 2 到 3 秒之前的关键帧开始，中间不丢帧，声音和画面对齐
+void testPreroll()
+{
+    const App app("preroll", 5, 2);  // 待机后开始的录像不受 FRAME_COUNT 限制
+    CHECK(waitUntil([&]() { return app.field("state") == "standby" && app.field("startup_state") == "capturing"; }));
+    sleepMs(4300);
+    CHECK(app.field("state") == "standby" && app.field("recording_active") == "false" && app.field("last_record_path").empty());
+    CHECK(!exists(app.segment()));
+
+    app.requestStart(app.mp4());
+    CHECK(waitUntil([&]() { return app.field("recording_active") == "true"; }, 1000));
+    CHECK(app.field("state") == "running" && app.field("last_record_path") == app.segment());
+    const int preroll_ms = std::atoi(app.field("preroll_ms").c_str());
+    CHECK(preroll_ms >= 2000 && preroll_ms <= 3100);
+    sleepMs(2500);
+    CHECK(app.stop() == 0);
+    CHECK(app.field("state") == "stopped" && app.field("last_record_result") == "stopped");
+
+    const int frames = videoFrames(app.segment());
+    const double expected = std::atof(app.field("recording_elapsed_ms").c_str()) * kFps / 1000.0;
+    const double video = streamSeconds(app.segment(), "v:0");
+    const double audio = streamSeconds(app.segment(), "a:0");
+    std::printf("preroll: preroll_ms=%d frames=%d expected=%.1f video=%.2fs audio=%.2fs\n", preroll_ms, frames, expected, video, audio);
+    CHECK(std::fabs(frames - expected) <= 9.0);
+    CHECK(std::fabs(video - audio) < 0.35);
+    CHECK(decodeErrors(app.segment()).empty());
+}
+
+// 待机后立即开始，还没有攒够时间
+void testPrerollTooShort()
+{
+    const App app("short", 0, 10);
+    app.requestStart(app.mp4());
+    CHECK(waitUntil([&]() { return app.field("recording_active") == "true"; }));
+    sleepMs(1500);
+    CHECK(app.stop(SIGTERM) == 0 && app.field("last_record_result") == "stopped");
+    CHECK(videoFrames(app.segment()) >= 40 && decodeErrors(app.segment()).empty());
+}
+
+void testStandbyStopped()
+{
+    const App app("standby", 0, 2);
+    CHECK(waitUntil([&]() { return app.field("startup_state") == "capturing"; }));
+    sleepMs(500);
+    CHECK(app.stop() == 0);
+    CHECK(app.field("state") == "stopped" && app.field("last_record_result") == "none" && app.field("error_code").empty());
+    CHECK(!exists(app.segment()) && !exists(app.mp4()));
+}
+
+void testStartFails()
+{
+    const App app("fails", 0, 2);
+    CHECK(waitUntil([&]() { return app.field("startup_state") == "capturing"; }));
+    app.requestStart("/proc/no_such_folder/a.mp4");
+    CHECK(app.stop(0) == 1);
+    CHECK(app.field("state") == "error" && app.field("last_record_result") == "failed");
+}
+
+}  // namespace
+
+// ---------- 假的摄像头和编码器 ----------
+
+extern "C" {
+
+uint32_t v4l2_capture_parse_pixfmt(const char *name)
+{
+    return std::strcmp(name, "NV12") == 0 ? V4L2_PIX_FMT_NV12 : 0U;
+}
+
+const char *v4l2_capture_pixfmt_name(uint32_t)
+{
+    return "NV12";
+}
+
+size_t v4l2_capture_frame_size(uint32_t width, uint32_t height, uint32_t)
+{
+    return static_cast<size_t>(width) * height * 3U / 2U;
+}
+
+int v4l2_capture_open(V4L2Capture *capture, const char *, uint32_t width, uint32_t height, uint32_t pixfmt, uint32_t)
+{
+    *capture = V4L2Capture{};
+    capture->fd = 1000;  // 只表示已经打开
+    capture->width = width;
+    capture->height = height;
+    capture->pixfmt = pixfmt;
+    capture->bytesperline = capture->stride_y = capture->stride_uv = width;
+    capture->frame_size = capture->sizeimage = v4l2_capture_frame_size(width, height, pixfmt);
+    return 0;
+}
+
+int v4l2_capture_dequeue(V4L2Capture *capture, V4L2CaptureFrame *frame, int)
+{
+    static const Bytes image(v4l2_capture_frame_size(kWidth, kHeight, V4L2_PIX_FMT_NV12), 0x80);
+    static const Clock::time_point start = Clock::now();
+    const Clock::time_point due = start + std::chrono::microseconds(capture->stats.frames * 1000000U / kFps);
+    std::this_thread::sleep_until(due);
+    frame->data = image.data();
+    frame->size = image.size();
+    frame->timestamp_ns = static_cast<std::uint64_t>(std::chrono::nanoseconds(due.time_since_epoch()).count());
+    ++capture->stats.frames;
+    return 0;
+}
+
+int v4l2_capture_requeue(V4L2Capture *, const V4L2CaptureFrame *)
+{
+    return 0;
+}
+
+void v4l2_capture_close(V4L2Capture *capture)
+{
+    capture->fd = -1;
+}
+
+const char *mpp_encoder_codec_name(MppEncoderCodec)
+{
+    return "h264";
+}
+
+int mpp_encoder_open(MppEncoder *encoder, const MppEncoderConfig *config)
+{
+    encoder->config = *config;
+    return 0;
+}
+
+int mpp_encoder_write_headers(MppEncoder *, MppEncoderPacketCallback, void *)
+{
+    return 0;  // 每个关键帧都自带参数头
+}
+
+int mpp_encoder_encode_frame(MppEncoder *, const void *, size_t, int eos, int64_t, MppEncoderPacketCallback callback, void *opaque)
+{
+    static std::size_t index = 0;
+    const Bytes &data = g_frames[index++ % g_frames.size()];
+    return callback(opaque, data.data(), data.size(), eos);
+}
+
+void mpp_encoder_close(MppEncoder *) {}
+
+}  // extern "C"
+
+int main()
+{
+    char temp[] = "/tmp/test_record_pipeline.XXXXXX";
+    void *memory = ::mmap(nullptr, sizeof(Shared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (!::mkdtemp(temp) || memory == MAP_FAILED) {
+        std::perror("test_record_pipeline");
+        return 1;
+    }
+    g_dir = temp;
+    g_shared = new (memory) Shared();
+    // 麦克风用正弦波代替，按真实速度输出
+    std::ofstream(g_dir + "/arecord") << "#!/bin/sh\nexec ffmpeg -nostdin -v error -re -f lavfi -i sine=r=16000 -f s16le -flush_packets 1 pipe:1\n";
+    ::chmod((g_dir + "/arecord").c_str(), 0755);
+    ::setenv("PATH", (g_dir + ":" + std::getenv("PATH")).c_str(), 1);
+    if (!makeFrames()) {
+        return 1;
+    }
+
+    std::fflush(stdout);
+    for (const auto test : {testNormalRecording, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails}) {
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            test();
+            std::fflush(stdout);
+            ::_exit(0);
+        }
+        CHECK(pid > 0);
+    }
+    int status = 0;
+    while (::wait(&status) > 0) {
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    const int failures = g_shared->failures;
+    if (failures == 0) {
+        run("rm -r -- '" + g_dir + "'");
+    } else {
+        std::printf("files kept in %s\n", temp);
+    }
+    std::printf("test_record_pipeline: checks=%d failures=%d\nresult=%s\n", g_shared->checks.load(), failures, failures ? "fail" : "pass");
+    return failures ? 1 : 0;
+}

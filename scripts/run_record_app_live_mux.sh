@@ -57,6 +57,14 @@ case "$MODE" in
     ;;
 esac
 config="$ROOT_DIR/config/$config"
+# 大于 0 时先待机预录，录像路径由 record_app_control.sh start 写进 RECORD_APP_ACTIVE_FILE
+PREROLL="${RECORD_APP_PREROLL_SEC:-0}"
+[[ "$PREROLL" =~ ^[0-9]{1,2}$ ]] || fail "invalid RECORD_APP_PREROLL_SEC=$PREROLL"
+PREROLL="$((10#$PREROLL))"
+if ((PREROLL > 0)); then
+  [[ -n "${RECORD_APP_ACTIVE_FILE:-}" ]] || fail "use record_app_control.sh standby for RECORD_APP_PREROLL_SEC"
+  RECORD_MODE=manual
+fi
 [[ "$RECORD_MODE" == manual || "$RECORD_MODE" == duration ]] || fail "unsupported RECORD_APP_RECORD_MODE=$RECORD_MODE"
 [[ "$DURATION" =~ ^[1-9][0-9]*$ ]] || fail "duration must be a positive integer: $DURATION"
 [[ "$RECORD_APP_SEGMENT_SEC" =~ ^[0-9]{1,5}$ ]] || fail "invalid RECORD_APP_SEGMENT_SEC=$RECORD_APP_SEGMENT_SEC"
@@ -118,6 +126,24 @@ find_files() {
   done
 }
 
+# 列出录好的文件，VERIFY=1 时完整解码一遍
+check_files() {
+  local file
+  find_files
+  ((${#files[@]} > 0)) || fail "no recording found for $output"
+  for file in "${files[@]}"; do
+    if [[ "${VERIFY:-1}" == 1 ]]; then
+      say "ffprobe $file"
+      ffprobe -v error -of default=noprint_wrappers=1 \
+        -show_entries stream=index,codec_type,codec_name,width,height,avg_frame_rate,nb_frames,duration,sample_rate,channels \
+        "$file"
+      say "ffmpeg decode check"
+      ffmpeg -nostdin -v error -i "$file" -f null -
+    fi
+    say "final_mp4=$file"
+  done
+}
+
 # ---------- 检查设备、编译 ----------
 
 device="$(config_value DEVICE)"
@@ -161,6 +187,19 @@ done
 # 后台停止时，SIGTERM 会发给整个进程组。这里不退出，等 record_app 保存完。
 trap : TERM
 
+if ((PREROLL > 0)); then
+  say "mode=$MODE standby preroll=${PREROLL}s device=$device"
+  RECORD_APP_LIVE_MUX=1 "$ROOT_DIR/build/record_app" -c "$runtime_config"
+  if [[ ! -f "$RECORD_APP_ACTIVE_FILE" ]]; then
+    say "standby ended without recording"
+    exit 0
+  fi
+  output="$(cat "$RECORD_APP_ACTIVE_FILE")"
+  say "output_mp4=$output"
+  check_files
+  exit 0
+fi
+
 mkdir -p "$(dirname "$output")"
 find_files
 if ((${#files[@]} > 0)); then # 同名的旧录像，包括它的所有分段
@@ -179,17 +218,4 @@ say "mode=$MODE record_mode=$RECORD_MODE duration=${DURATION}s device=$device"
 say "output_mp4=$output" # record_app_status.py 从日志中读取这一行
 
 RECORD_APP_LIVE_MUX=1 RECORD_APP_LIVE_MUX_OUTPUT="$output" "$ROOT_DIR/build/record_app" -c "$runtime_config"
-
-find_files
-((${#files[@]} > 0)) || fail "no recording found for $output"
-for file in "${files[@]}"; do
-  if [[ "${VERIFY:-1}" == 1 ]]; then
-    say "ffprobe $file"
-    ffprobe -v error -of default=noprint_wrappers=1 \
-      -show_entries stream=index,codec_type,codec_name,width,height,avg_frame_rate,nb_frames,duration,sample_rate,channels \
-      "$file"
-    say "ffmpeg decode check"
-    ffmpeg -nostdin -v error -i "$file" -f null -
-  fi
-  say "final_mp4=$file"
-done
+check_files

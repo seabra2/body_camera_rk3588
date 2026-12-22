@@ -3,6 +3,7 @@
 
 录像过程中 record_app 每秒写一次状态文件。这个脚本只在它没有运行时写：
   starting  启动录像之前，换掉上一次录像的内容
+  standby   开始待机之前，保留上一次录像的结果
   finish    录像程序退出之后，检查 MP4 并写入结果，同时在 MP4 旁边生成同名的 .json 说明文件
   mark      录像过程中把当前分段和前一段标记为重点，不写状态文件
   refresh   查询状态时，更新磁盘和摄像头状态；上一次录像没来得及写结果（例如断电）时，检查每个分段并补写
@@ -24,7 +25,7 @@ OUTPUT_LINE = "run_record_app_live_mux: output_mp4="
 # 从状态文件抄到说明文件中的内容
 SIDECAR_KEYS = (
     "record_profile", "video_width", "video_height", "video_fps", "preview_width", "preview_height", "preview_fps",
-    "audio_enabled", "audio_status", "container", "capture_started_at", "recording_elapsed_ms", "startup_latency_ms",
+    "audio_enabled", "audio_status", "container", "capture_started_at", "recording_elapsed_ms", "startup_latency_ms", "preroll_ms",
     "actual_capture_width", "actual_capture_height", "actual_capture_fps", "actual_pixfmt", "fps_mismatch_warning",
     "encoder_input_frames", "encoder_output_frames", "encoder_callback_max_ms", "encoder_callback_over_20ms_count",
     "encoder_callback_over_100ms_count", "encoder_callback_over_500ms_count", "writer_write_max_ms",
@@ -212,7 +213,7 @@ def finish(status, output, log_path, result, exit_code, check_all=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("starting", "finish", "refresh", "mark"))
+    parser.add_argument("command", choices=("starting", "standby", "finish", "refresh", "mark"))
     parser.add_argument("status_path")
     parser.add_argument("--log", default="", help="运行脚本的日志")
     parser.add_argument("--active", default="", help="正在录像的标记文件，写完结果后删除")
@@ -239,6 +240,9 @@ def main():
             "video_height": env_int("RECORD_APP_VIDEO_HEIGHT"),
             "video_fps": env_int("RECORD_APP_VIDEO_FPS"),
         }
+    elif args.command == "standby":
+        status.update(state="standby", startup_state="starting", recording_active=False, error_code="", error_message="")
+        status.pop("capture_started_at", None)
     elif args.command == "finish":
         ok = finish(status, output, args.log, args.result, args.exit_code)
     elif active and status.get("state") == "stopped":
@@ -248,11 +252,13 @@ def main():
     elif active or status.get("state") in BUSY_STATES or status.get("last_record_result") == "running":
         # 录像程序已经不在了，却没有收尾，例如断电。这时状态文件也可能已经损坏
         finish(status, output, args.log, args.result, 1, True)
+    elif status.get("state") == "standby":
+        status.update(state="stopped", startup_state="stopped")  # 待机程序已经不在了
     elif not status.get("state"):
         status.update(state="stopped", startup_state="stopped", last_record_result="none")
     update_device_info(status, args.status_path)
     write_json(args.status_path, status)
-    if active and args.command != "starting":
+    if active and args.command not in ("starting", "standby"):
         os.unlink(args.active)  # 结果已经写到磁盘才能删
     return 0 if ok else 1
 

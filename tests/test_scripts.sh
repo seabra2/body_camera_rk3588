@@ -85,6 +85,19 @@ def write(state, **extra):
     os.replace(status_path + ".tmp", status_path)
 
 
+preroll = "RECORD_APP_PREROLL_SEC" in os.environ
+active = os.environ.get("RECORD_APP_ACTIVE_FILE", "")
+if preroll:
+    captured, mode = mode, "nocapture"  # 待机时还没有录像
+    write("standby", last_record_result="none", error_message="")
+    while not stop and not os.path.exists(active):
+        if captured == "crash":
+            sys.exit(1)
+        time.sleep(0.02)
+    if stop:
+        write("stopped", last_record_result="none")
+        sys.exit(0)
+    mode, output = captured, open(active).read().strip()
 write("running")
 
 
@@ -245,6 +258,56 @@ test_mark() {
   check '[[ "$(cat "${base}_part001.mp4")" == "GOOD video" && -e "${base}_part000.mp4" ]]'
 }
 
+# 待机预录：待机、开始、停止，以及各种中断
+test_standby() {
+  local control_dir="$ROOT/logs/record_app_control" base="$ROOT/media/a" pid
+  export RECORD_APP_RECORD_MODE=manual FAKE_SEGMENTS=2
+  check '! RECORD_APP_PREROLL_SEC=0 control standby && ! RECORD_APP_PREROLL_SEC=31 control standby && ! RECORD_APP_PREROLL_SEC=5s control standby'
+  check 'control standby usb && wait_until "[[ \$(field state) == standby ]]"'
+  check '[[ "$(field RECORD_APP_PREROLL_SEC "$ROOT/used_env.json")" == 10 && "$(field RECORD_APP_LIVE_MUX_OUTPUT "$ROOT/used_env.json")" == None ]]'
+  check 'grep -q "^FRAME_COUNT=0$" "$ROOT/used.conf"'
+  pid="$(cat "$control_dir/record_app.pid")"
+  check 'control standby usb && grep -q "already running pid=$pid" "$ROOT/output" && ! control mark'
+
+  # 同名录像已经存在：拒绝，继续待机
+  echo "GOOD old" >"${base}_part000.mp4"
+  check '! RECORD_APP_LIVE_MUX_OUTPUT="$base.mp4" control start usb && grep -q "refuse to overwrite" "$ROOT/output"'
+  check '[[ "$(field state)" == standby && "$(cat "${base}_part000.mp4")" == "GOOD old" ]]'
+  rm "${base}_part000.mp4"
+
+  check 'RECORD_APP_LIVE_MUX_OUTPUT="$base.mp4" control start usb && grep -q "started from standby pid=$pid" "$ROOT/output"'
+  check '[[ "$(field state)" == running && "$(cat "$control_dir/record_app.active")" == "$base.mp4" ]]'
+  check 'control start usb && grep -q "already running pid=$pid" "$ROOT/output"'
+  check 'control stop && [[ "$(field state)" == stopped && "$(field last_record_result)" == stopped ]]'
+  check '[[ "$(field last_record_path)" == "${base}_part001.mp4" && "$(field segment_count)" == 2 ]]'
+  check '[[ "$(field result "$base.json")" == stopped && ! -e "$control_dir/record_app.active" ]]'
+
+  # 待机后直接停止：不算失败。没有指定文件名时按时间命名
+  check 'control standby && control stop && [[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
+  check 'control standby && control start && control stop && [[ "$(field last_record_path)" == */record_app_manual_*_part001.mp4 ]]'
+
+  # 模式不同，或者是定时录像：退出待机，按普通方式录像
+  check 'control standby usb && control start base && grep -q "standby does not match" "$ROOT/output"'
+  check 'wait_until "[[ \$(field state) == running ]]" && [[ "$(field RECORD_APP_PREROLL_SEC "$ROOT/used_env.json")" == None ]]'
+  check 'control stop && [[ "$(field last_record_result)" == stopped ]]'
+  check 'control standby && RECORD_APP_RECORD_MODE=duration control start base 1 && wait_until "[[ \$(field last_record_result) == completed ]]"'
+
+  # 待机时断电：没有录像需要恢复，之后能重新待机
+  check 'control standby && wait_until "[[ -s \"$ROOT/used_env.json\" ]]"'
+  kill -KILL -- "-$(cat "$control_dir/record_app.pid")"
+  sleep 0.2
+  check 'control status && [[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
+  # 从待机开始录像后断电
+  check 'control standby && RECORD_APP_LIVE_MUX_OUTPUT="$ROOT/media/cut.mp4" FAKE_MODE=normal control start'
+  echo "GOOD video" >"$ROOT/media/cut_part000.mp4"
+  kill -KILL -- "-$(cat "$control_dir/record_app.pid")"
+  sleep 0.2
+  check 'control status && [[ "$(field last_record_result)" == failed && "$(field last_record_path)" == "$ROOT/media/cut_part000.mp4" ]]'
+
+  check '! FAKE_MODE=crash control standby && [[ "$(field state)" == error ]]'
+  check '! RECORD_APP_PREROLL_SEC=5 "$ROOT/scripts/run_record_app_live_mux.sh" base 1 2>"$ROOT/output" && grep -q "standby" "$ROOT/output"'
+}
+
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
 test_start_failure() {
   local old="$ROOT/media/old.mp4"
@@ -384,7 +447,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(manual duration crash segments mark start_failure stubborn stop_before_capture recover run_script preview)
+tests=(manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

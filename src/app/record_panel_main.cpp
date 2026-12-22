@@ -6,6 +6,7 @@
 
 #include "../../drivers/record_panel/record_panel.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -59,6 +60,7 @@ void usage(const char *program)
                  "env:\n"
                  "  RECORD_PANEL_DEVICE=" RECORD_PANEL_DEVICE "\n"
                  "  RECORD_PANEL_MODE=base   录像模式，见 record_app_control.sh\n"
+                 "  RECORD_PANEL_PREROLL_SEC=0  空闲时待机，录像开头带上按键之前的几秒，最多 30\n"
                  "  RECORD_APP_ROOT=.        项目目录\n"
                  "  RECORD_APP_STATUS_PATH   状态文件，默认在项目目录的 media/test_output/ 中\n",
                  program);
@@ -79,6 +81,7 @@ int main(int argc, char **)
     config.status_path =
         nodes::envString("RECORD_APP_STATUS_PATH", config.root + "/media/test_output/record_app_status.json");
     config.mode = nodes::envString("RECORD_PANEL_MODE", "base");
+    config.preroll_seconds = static_cast<int>(std::min(nodes::envUint("RECORD_PANEL_PREROLL_SEC", 0U), 30U));
 
     const std::string device = nodes::envString("RECORD_PANEL_DEVICE", RECORD_PANEL_DEVICE);
     const nodes::UniqueFd fd(::open(device.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
@@ -97,7 +100,7 @@ int main(int argc, char **)
     nodes::PanelLight shown = nodes::PanelLight::Off;  // 打开设备时灯是灭的
     std::printf("record_panel: ready, device=%s mode=%s\n", device.c_str(), config.mode.c_str());
 
-    // 退出时不停止录像，录像由独立的进程负责；关闭设备后驱动会熄灯
+    // 退出时只停止待机，不停止录像，录像由独立的进程负责；关闭设备后驱动会熄灯
     while (!g_stop) {
         struct pollfd poll_fd = {fd.get(), POLLIN, 0};
         const int ready = ::poll(&poll_fd, 1, kUpdateIntervalMs);
@@ -119,5 +122,6 @@ int main(int argc, char **)
             shown = light;
         }
     }
+    panel.finish();
     return 0;
 }

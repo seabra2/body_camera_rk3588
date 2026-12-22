@@ -4,6 +4,7 @@
 #include "media/AnnexB.hpp"
 #include "nodes/FfmpegMuxer.hpp"
 #include "nodes/AdtsSplitter.hpp"
+#include "nodes/PrerollBuffer.hpp"
 #include "nodes/RecordOutput.hpp"
 
 #include <algorithm>
@@ -334,6 +335,52 @@ void testDiskSyncer()
     CHECK(never_started.finish());
 }
 
+void testPrerollBuffer()
+{
+    using std::chrono::milliseconds;
+    const Clock::time_point zero = Clock::now();
+    const auto at = [&](int ms) { return zero + milliseconds(ms); };
+    // 画面每 100 ms 一帧，每秒一个关键帧，内容是帧号；声音每帧 64 ms，每 4 帧一批到达
+    const auto fill = [&](nodes::PrerollBuffer &buffer, int end_ms, int first_ms = 0) {
+        for (int ms = first_ms; ms < end_ms; ++ms) {
+            if (ms % 100 == 0) {
+                buffer.addVideo(packetOf(10, static_cast<std::uint8_t>(ms / 100)), ms % 1000 == 0, at(ms));
+            }
+            if (ms > 0 && ms % 256 == 0) {
+                for (int i = 4; i > 0; --i) {
+                    buffer.addAudio(packetOf(1, static_cast<std::uint8_t>(ms / 64 - i)), at(ms));  // 第 n 帧从 n*64 ms 开始
+                }
+            }
+        }
+    };
+    {
+        nodes::PrerollBuffer buffer(milliseconds(2000), 100000, std::chrono::microseconds(64000));
+        fill(buffer, 5550);
+        const nodes::PrerollBuffer::Content content = buffer.take(at(5550));
+        CHECK(content.duration == milliseconds(2550));  // 关键帧在 3 秒处
+        CHECK(content.video.size() == 26U && content.video.front()->front() == 30U && content.video.back()->front() == 55U);
+        // 从 3 秒处的声音开始，误差不超过半帧
+        CHECK(!content.audio.empty() && std::abs(content.audio.front()->front() * 64 - 3000) <= 32);
+        CHECK(!content.audio.empty() && content.audio.back()->front() == 83U);  // 最后一批在 5376 ms 到达
+        CHECK(buffer.take(at(5600)).video.empty());
+    }
+    {
+        // 占用内存超过上限时提前丢弃，仍然从关键帧开始
+        nodes::PrerollBuffer buffer(milliseconds(4000), 150, std::chrono::microseconds(64000));
+        fill(buffer, 5450);
+        const nodes::PrerollBuffer::Content content = buffer.take(at(5450));
+        CHECK(content.video.size() == 15U && content.video.front()->front() == 40U);
+    }
+    {
+        // 第一个关键帧之前的数据没有用；没有画面时声音也不能一直积累
+        nodes::PrerollBuffer buffer(milliseconds(2000), 100000, std::chrono::microseconds(64000));
+        fill(buffer, 1450, 500);
+        const nodes::PrerollBuffer::Content content = buffer.take(at(1450));
+        CHECK(content.video.size() == 5U && content.video.front()->front() == 10U);
+        CHECK(!content.audio.empty() && content.audio.front()->front() >= 15U);
+    }
+}
+
 // ---------- 整体行为 ----------
 
 void testMuxerArgs()
@@ -410,6 +457,64 @@ void testSegmentNames()
     nodes::RecordOutput again;
     CHECK(again.open(config) && again.finish());
     CHECK(::access((stem + "0.mp4").c_str(), F_OK) != 0 && ::access((stem + "1.mp4").c_str(), F_OK) != 0);
+}
+
+// 待机时不写任何文件；开始后，预录的部分和后面的画面连在一起
+void testPreroll()
+{
+    nodes::RecordOutputConfig config = makeConfig("preroll", "rtsp://ok", "ok");
+    const std::string path = config.mp4_path;
+    config.preroll_seconds = 1;
+    config.audio.sample_rate = 48000;  // 每帧约 21 ms，与假麦克风的速度接近
+    {
+        nodes::RecordOutput output;
+        CHECK(!output.open(config));  // 待机时还不知道录到哪里
+    }
+    config.mp4_path.clear();
+    {
+        nodes::RecordOutput output;
+        Video video;
+        CHECK(output.open(config) && video.write(output, 150, 1000, 10));
+        CHECK(output.recordPath().empty() && ::access(path.c_str(), F_OK) != 0 && !contains(g_dir + "/calls", "pipe:3"));
+        const std::size_t before = video.sent.size();
+        CHECK(output.begin(path) && !output.begin(path) && output.recordPath() == path);
+        CHECK(output.prerollMs() >= 1000 && output.prerollMs() < 1300);
+        CHECK(video.write(output, 30, 1000, 10) && output.finish());
+        const Bytes saved = readFile(path);
+        CHECK(saved.size() > video.sent.size() - before + 50000U && saved.size() < video.sent.size());
+        CHECK(saved.size() > 4U && saved[4] == 0x65);  // 从关键帧开始
+        CHECK(saved.size() <= video.sent.size() && std::equal(saved.rbegin(), saved.rend(), video.sent.rbegin()));
+        CHECK(readFile(path + ".audio").size() >= 40U * 20U);
+    }
+    // 麦克风不可用时只录画面
+    for (const char *audio : {"broken", "silent"}) {
+        config.mp4_path = path;
+        config = makeConfig(std::string("preroll_") + audio, "", audio);
+        const std::string target = config.mp4_path;
+        config.mp4_path.clear();
+        config.preroll_seconds = 1;
+        nodes::RecordOutput output;
+        Video video;
+        CHECK(output.open(config) && video.write(output, 60, 1000, 10));
+        CHECK(output.begin(target) && video.write(output, 20, 1000, 5) && output.finish());
+        CHECK(readFile(target) == video.sent && ::access((target + ".audio").c_str(), F_OK) != 0);
+    }
+    {
+        // 一直没有开始：没有文件，也不算失败
+        config = makeConfig("never", "", "ok");
+        config.mp4_path.clear();
+        config.preroll_seconds = 1;
+        nodes::RecordOutput output;
+        Video video;
+        CHECK(output.open(config) && video.write(output, 20) && output.finish() && !output.begin(path));
+    }
+    {
+        nodes::RecordOutput output;
+        Video video;
+        config.audio_enabled = false;
+        CHECK(output.open(config) && video.write(output, 5));
+        CHECK(!output.begin("/proc/no_such_folder/a.mp4") && !video.write(output, 1) && !output.finish());
+    }
 }
 
 void testRtspStalled()
@@ -533,6 +638,8 @@ int main(int argc, char **argv)
         {"process", testProcess},
         {"writer", testPacketWriter},
         {"syncer", testDiskSyncer},
+        {"preroll_buffer", testPrerollBuffer},
+        {"preroll", testPreroll},
         {"args", testMuxerArgs},
         {"normal", testEverythingWorks},
         {"segment_names", testSegmentNames},

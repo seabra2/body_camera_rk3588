@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <sys/stat.h>
+#include <thread>
 #include <utility>
 
 namespace nodes {
@@ -89,8 +90,10 @@ void RecordPanel::onKey(bool pressed, std::uint64_t time_ns)
     switch (phase_) {
     case Phase::Idle:
     case Phase::Error:
-        // 界面的空闲预览会占用摄像头，要先停掉
-        enqueue(Action::StopPreview);
+        // 界面的空闲预览会占用摄像头，要先停掉。待机时摄像头已经在用，不用再停
+        if (!standby_) {
+            enqueue(Action::StopPreview);
+        }
         enqueue(Action::Start);
         break;
     case Phase::Starting:
@@ -108,7 +111,26 @@ PanelLight RecordPanel::update()
     runCommands();
     readStatus();
     checkStale();
+    keepStandby();
     return light();
+}
+
+void RecordPanel::finish()
+{
+    queue_.clear();
+    const auto wait = [this]() {
+        while (busy()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            runCommands();
+        }
+    };
+    wait();
+    readStatus();
+    if (config_.preroll_seconds > 0 && standby_) {
+        enqueue(Action::Stop);
+        runCommands();
+        wait();
+    }
 }
 
 PanelLight RecordPanel::light() const
@@ -148,7 +170,10 @@ std::vector<std::string> RecordPanel::commandLine(Action action) const
 
     std::vector<std::string> args = {"env", "RECORD_APP_STATUS_PATH=" + config_.status_path,
                                      "RECORD_APP_RECORD_MODE=manual", "bash", scripts + "record_app_control.sh"};
-    if (action == Action::Start) {
+    if (action == Action::Standby) {
+        args.insert(args.begin() + 1, "RECORD_APP_PREROLL_SEC=" + std::to_string(config_.preroll_seconds));
+        args.insert(args.end(), {"standby", config_.mode});
+    } else if (action == Action::Start) {
         args.insert(args.end(), {"start", config_.mode});
     } else {
         args.push_back(action == Action::Stop ? "stop" : action == Action::Mark ? "mark" : "status");
@@ -206,10 +231,11 @@ void RecordPanel::finishCommand(bool ok)
     }
     // 停止失败不亮错误灯：可能只是还没保存完，最后的结果以状态文件为准。
     // 停止预览失败也继续：摄像头如果真被占用，开始录像会失败
-    if (current_ == Action::Start) {
+    if (current_ == Action::Start || current_ == Action::Standby) {
         start_failed_ = true;
     }
-    std::fprintf(stderr, "record_panel: %s failed\n", commandLine(current_).back().c_str());
+    static const char *const kNames[] = {"status", "stop preview", "standby", "start", "stop", "mark"};
+    std::fprintf(stderr, "record_panel: %s failed\n", kNames[static_cast<int>(current_)]);
 }
 
 // ---------- 录像状态 ----------
@@ -221,6 +247,7 @@ void RecordPanel::readStatus()
     if (!file) {
         if (errno == ENOENT) {  // 还没有录过像
             phase_ = Phase::Idle;
+            standby_ = false;
         }
         return;
     }
@@ -230,7 +257,8 @@ void RecordPanel::readStatus()
     if (state.empty()) {
         return;  // 内容损坏时保留上一次的状态，避免误操作
     }
-    if (state == "stopped" || state == "idle") {
+    standby_ = state == "standby";
+    if (state == "stopped" || state == "idle" || standby_) {
         phase_ = Phase::Idle;
     } else if (state != "starting" && state != "running" && state != "recording" && state != "stopping") {
         phase_ = Phase::Error;
@@ -247,12 +275,22 @@ void RecordPanel::readStatus()
 // 录像程序每秒更新一次状态。长时间没有更新，说明它可能已经异常退出，由脚本检查并改正
 void RecordPanel::checkStale()
 {
-    if (phase_ == Phase::Idle || phase_ == Phase::Error || busy() ||
+    if ((phase_ == Phase::Idle && !standby_) || phase_ == Phase::Error || busy() ||
         fileAgeMs(config_.status_path) < config_.stale_ms ||
         Clock::now() - refreshed_at_ < std::chrono::milliseconds(config_.stale_ms)) {
         return;
     }
     enqueue(Action::Refresh);
+}
+
+// 空闲时自动进入待机。出错后不自动重试，等用户按键，否则会一直反复失败
+void RecordPanel::keepStandby()
+{
+    if (config_.preroll_seconds <= 0 || phase_ != Phase::Idle || standby_ || start_failed_ || busy()) {
+        return;
+    }
+    enqueue(Action::StopPreview);
+    enqueue(Action::Standby);
 }
 
 }  // namespace nodes

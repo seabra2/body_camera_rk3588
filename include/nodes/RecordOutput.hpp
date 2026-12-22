@@ -6,6 +6,7 @@
 #include "nodes/DiskSyncer.hpp"
 #include "nodes/FfmpegMuxer.hpp"
 #include "nodes/PacketWriter.hpp"
+#include "nodes/PrerollBuffer.hpp"
 #include "nodes/RtspOutput.hpp"
 
 #include <atomic>
@@ -26,6 +27,9 @@ struct RecordOutputConfig {
     // 大于 0 时 MP4 按这个时长分段：a.mp4 变成 a_part000.mp4、a_part001.mp4……
     std::uint32_t segment_seconds = 0;
     int sync_interval_ms = 1000;  // 每隔这么久把录像写到磁盘，0 表示交给系统决定
+    // 大于 0 时先待机：只在内存中保留最近这么多秒，调用 begin() 才开始写文件。
+    // 这时不能指定 raw_path 和 mp4_path
+    std::uint32_t preroll_seconds = 0;
     std::string rtsp_url;         // 推流地址，空表示不推流
     int rtsp_retry_ms = 3000;
     bool audio_enabled = false;
@@ -49,12 +53,16 @@ public:
     RecordOutput &operator=(const RecordOutput &) = delete;
 
     bool open(const RecordOutputConfig &config);
+    // 待机时调用：把内存中的几秒写进 mp4_path，然后继续录像
+    bool begin(const std::string &mp4_path);
     // 返回 false 表示本地录像失败
     bool writeVideo(const media::EncodedVideoPacket &packet);
     // 写完剩余数据并等待文件封装完成，可以重复调用。返回本地录像是否完整。
     bool finish();
 
-    // 分段时是第一段的路径
+    // 录像开头有多少毫秒来自预录
+    std::int64_t prerollMs() const { return preroll_ms_; }
+    // 分段时是第一段的路径，待机时为空
     const std::string &recordPath() const { return record_path_; }
     const std::string &rtspUrl() const { return config_.rtsp_url; }
     const char *rtspStatus() const { return RtspOutput::stateName(rtsp_.state()); }
@@ -63,6 +71,7 @@ public:
     DiskSyncer::Stats syncStats() const { return syncer_.stats(); }
 
 private:
+    bool openMp4();
     void startMuxers(bool with_audio);
     void onAudioFrame(const PacketBuffer &packet);
     void onAudioEnd();
@@ -73,7 +82,11 @@ private:
     std::unique_ptr<FfmpegMuxer> mp4_;
     DiskSyncer syncer_;
     RtspOutput rtsp_;
-    bool muxers_started_ = false;  // 音频线程启动后只由它读写，join 之后才由其他线程读
+    std::mutex start_mutex_;  // 保护下面三项。待机时，画面、声音和 begin() 来自三个线程
+    PrerollBuffer preroll_;
+    bool waiting_ = false;
+    bool muxers_started_ = false;
+    std::int64_t preroll_ms_ = 0;
     std::atomic<bool> audio_ok_{false};
     std::atomic<bool> local_failed_{false};
     bool opened_ = false;

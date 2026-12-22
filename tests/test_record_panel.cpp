@@ -63,6 +63,10 @@ public:
               "  [ -f fail ] && exit 1\n"
               "  echo '{\"state\": \"recording\"}' >\"$RECORD_APP_STATUS_PATH\" ;;\n"
               "mark) [ -f fail ] && exit 1 ;;\n"
+              "standby)\n"
+              "  [ -f fail ] && exit 1\n"
+              "  echo \"preroll $RECORD_APP_PREROLL_SEC\" >>calls\n"
+              "  echo '{\"state\": \"standby\"}' >\"$RECORD_APP_STATUS_PATH\" ;;\n"
               "stop)\n"
               "  [ -f fail ] && exit 1\n"
               "  echo '{\"state\": \"stopped\"}' >\"$RECORD_APP_STATUS_PATH\" ;;\n"
@@ -220,6 +224,60 @@ void testMark()
     project.takeCalls();
     press(panel);
     CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == "stop manual\n");
+}
+
+const char *const kStandbyCalls = "preview stop\nstandby base manual\npreroll 5\n";
+
+// 预录：空闲时自动待机，录完再回到待机
+void testStandby()
+{
+    Project project;
+    RecordPanelConfig config = project.config();
+    config.preroll_seconds = 5;
+    config.stale_ms = 200;
+    RecordPanel panel(config);
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == std::string("status manual\n") + kStandbyCalls);
+    panel.update();
+    CHECK(!panel.busy());  // 已经在待机，不重复执行
+
+    press(panel);  // 摄像头已经在用，不需要停预览
+    CHECK(settle(panel) == PanelLight::Recording);
+    CHECK(project.takeCalls() == "start base manual\n");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == std::string("stop manual\n") + kStandbyCalls);
+
+    // 待机程序异常退出：状态很久不更新，让脚本检查
+    const std::time_t old_time = std::time(nullptr) - 100;
+    const struct utimbuf times = {old_time, old_time};
+    sleepMs(250);
+    CHECK(::utime(project.path("status.json").c_str(), &times) == 0);
+    settle(panel);
+    CHECK(project.takeCalls() == "status manual\n");
+
+    // 录像失败后不自动待机，等用户按键
+    project.status(R"({"state": "error"})");
+    CHECK(settle(panel) == PanelLight::Error);
+    CHECK(project.takeCalls().empty());
+
+    // 待机启动失败：亮错误灯，不反复重试
+    project.write("fail", "");
+    project.status(R"({"state": "stopped"})");
+    CHECK(settle(panel) == PanelLight::Error);
+    CHECK(project.takeCalls() == "preview stop\nstandby base manual\n");
+    CHECK(settle(panel) == PanelLight::Error && project.takeCalls().empty());
+    project.remove("fail");
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Recording);
+    project.takeCalls();
+
+    // 退出程序：录像不停，待机要停
+    panel.finish();
+    CHECK(project.takeCalls().empty());
+    project.status(R"({"state": "standby"})");
+    panel.finish();
     CHECK(project.takeCalls() == "stop manual\n");
 }
 
@@ -427,6 +485,7 @@ int main()
     testMode();
     testIgnoredKeys();
     testMark();
+    testStandby();
     testKeyWhileBusy();
     testKeyDuringRefresh();
     testStartFailure();

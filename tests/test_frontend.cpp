@@ -89,6 +89,7 @@ void testStatus()
     } cases[] = {
         {R"({"state":"stopped","startup_state":"stopped"})", Phase::Idle},
         {R"({"state":"idle"})", Phase::Idle},
+        {R"({"state":"standby","startup_state":"capturing"})", Phase::Idle},
         {R"({"state":"starting","startup_state":"starting"})", Phase::Starting},
         {R"({"state":"starting","startup_state":"encoder_ready"})", Phase::Starting},
         {R"({"state":"running","startup_state":"capturing","recording_active":true})", Phase::Recording},
