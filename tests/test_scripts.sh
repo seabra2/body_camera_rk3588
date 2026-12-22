@@ -230,6 +230,21 @@ test_segments() {
   check '! RECORD_APP_SEGMENT_SEC=1m control start && ! RECORD_APP_LIVE_MUX_OUTPUT="$base.mkv" control start'
 }
 
+# 重点标记：标记最后两段，已标记的录像不能被同名录像覆盖
+test_mark() {
+  local base="$ROOT/media/a"
+  export RECORD_APP_RECORD_MODE=manual RECORD_APP_LIVE_MUX_OUTPUT="$base.mp4" FAKE_SEGMENTS=3 FAKE_MODE=early
+  check '! control mark && grep -q "not recording" "$ROOT/output"'
+  check 'control start && wait_until "[[ \$(field state) == running && -e \"${base}_part002.mp4\" ]]"'
+  check 'control mark && control mark'  # 重复标记没有影响
+  check '[[ ! -e "${base}_part000.keep" && -e "${base}_part001.keep" && -e "${base}_part002.keep" ]]'
+  check '[[ "$(field state)" == running ]]'  # 不能改动正在录像的状态
+  check 'control stop && [[ "$(field last_record_result)" == stopped ]]'
+  check '[[ "$(field kept_segments "$base.json")" == "['"'a_part001.mp4', 'a_part002.mp4'"']" ]]'
+  check '! control mark && ! control start && grep -q "refuse to overwrite" "$ROOT/output"'
+  check '[[ "$(cat "${base}_part001.mp4")" == "GOOD video" && -e "${base}_part000.mp4" ]]'
+}
+
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
 test_start_failure() {
   local old="$ROOT/media/old.mp4"
@@ -369,7 +384,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(manual duration crash segments start_failure stubborn stop_before_capture recover run_script preview)
+tests=(manual duration crash segments mark start_failure stubborn stop_before_capture recover run_script preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

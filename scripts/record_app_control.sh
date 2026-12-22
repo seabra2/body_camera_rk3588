@@ -23,6 +23,7 @@ usage() {
 usage: $0 start [base|osd|rga720|rga720-osd|usb] [seconds]
        $0 stop
        $0 status
+       $0 mark      把正在录的分段和前一段标记为重点，循环覆盖时不删除
 
 env:
   RECORD_APP_RECORD_MODE=duration|manual   manual 表示录到 stop 为止
@@ -140,6 +141,13 @@ stop() {
   echo "record_app_control: stopped"
 }
 
+mark() {
+  if ! is_running || ! update_status mark --active "$RECORD_APP_ACTIVE_FILE"; then
+    echo "record_app_control: nothing to mark, not recording" >&2
+    return 1
+  fi
+}
+
 # 录像程序没有运行时，更新或改正状态文件
 refresh() {
   update_status refresh --active "$RECORD_APP_ACTIVE_FILE" --log "$(cat "$LAST_LOG_FILE" 2>/dev/null || true)" --result "$(stop_result)"
@@ -160,7 +168,7 @@ command="${1:-status}"
 shift || true
 case "$command" in
   start | supervise) "$command" "${1:-base}" "${2:-10}" ;;
-  stop | status) "$command" ;;
+  stop | status | mark) "$command" ;;
   -h | --help | help) usage ;;
   *)
     usage

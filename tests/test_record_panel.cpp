@@ -62,6 +62,7 @@ public:
               "  [ -f hang ] && exec sleep 30\n"
               "  [ -f fail ] && exit 1\n"
               "  echo '{\"state\": \"recording\"}' >\"$RECORD_APP_STATUS_PATH\" ;;\n"
+              "mark) [ -f fail ] && exit 1 ;;\n"
               "stop)\n"
               "  [ -f fail ] && exit 1\n"
               "  echo '{\"state\": \"stopped\"}' >\"$RECORD_APP_STATUS_PATH\" ;;\n"
@@ -179,6 +180,47 @@ void testIgnoredKeys()
     panel.onKey(false, 5100000000U);
     CHECK(settle(panel) == PanelLight::Recording);
     CHECK(project.takeCalls() == kStartCalls);
+}
+
+void testMark()
+{
+    Project project;
+    RecordPanelConfig config = project.config();
+    config.blink_ms = 100;
+    RecordPanel panel(config);
+    settle(panel);
+
+    // 没有在录像：长按不起作用
+    for (const char *json : {R"({"state": "stopped"})", R"({"state": "error"})", R"({"state": "stopping"})"}) {
+        project.status(json);
+        project.takeCalls();
+        press(panel, 1500);
+        settle(panel);
+        CHECK(project.takeCalls().empty());
+    }
+
+    // 标记成功：录像灯灭一下再亮，录像不受影响
+    project.status(R"({"state": "recording"})");
+    CHECK(panel.update() == PanelLight::Recording);
+    press(panel, 1500);
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == "mark manual\n");
+    sleepMs(120);
+    CHECK(panel.update() == PanelLight::Recording);
+
+    // 标记失败：错误灯亮一下，之后仍显示录像中
+    project.write("fail", "");
+    press(panel, 1500);
+    CHECK(settle(panel) == PanelLight::Error);
+    sleepMs(120);
+    CHECK(panel.update() == PanelLight::Recording);
+
+    // 标记之后短按仍能停止
+    project.remove("fail");
+    project.takeCalls();
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == "stop manual\n");
 }
 
 void testKeyWhileBusy()
@@ -384,6 +426,7 @@ int main()
     testStartAndStop();
     testMode();
     testIgnoredKeys();
+    testMark();
     testKeyWhileBusy();
     testKeyDuringRefresh();
     testStartFailure();

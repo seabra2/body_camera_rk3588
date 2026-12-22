@@ -4,6 +4,7 @@
 录像过程中 record_app 每秒写一次状态文件。这个脚本只在它没有运行时写：
   starting  启动录像之前，换掉上一次录像的内容
   finish    录像程序退出之后，检查 MP4 并写入结果，同时在 MP4 旁边生成同名的 .json 说明文件
+  mark      录像过程中把当前分段和前一段标记为重点，不写状态文件
   refresh   查询状态时，更新磁盘和摄像头状态；上一次录像没来得及写结果（例如断电）时，检查每个分段并补写
 """
 import argparse
@@ -113,6 +114,25 @@ def probe(mp4):
     return {"output_" + key: int(value) if str(value).isdigit() else value for key, value in stream.items()}
 
 
+def keep_path(segment):
+    """重点标记文件：a_part003.mp4 -> a_part003.keep。循环覆盖时不删有标记的分段（见 StorageCleaner.cpp）。"""
+    return os.path.splitext(segment)[0] + ".keep"
+
+
+def mark(output):
+    """按键时事件往往已经发生了一会儿，可能在前一段里，所以两段都标记。返回是否成功。"""
+    segments = recorded_files(output)[-2:]
+    for segment in segments:
+        with open(keep_path(segment), "a", encoding="utf-8") as file:
+            os.fsync(file.fileno())
+        print("record_app_status: marked " + segment)
+    if segments:
+        folder = os.open(os.path.dirname(os.path.abspath(output)), os.O_RDONLY)
+        os.fsync(folder)  # 新文件的名字也要写到磁盘
+        os.close(folder)
+    return bool(segments)
+
+
 def active_output(path):
     """没有收尾的录像的路径，没有时返回空字符串。"""
     try:
@@ -183,6 +203,7 @@ def finish(status, output, log_path, result, exit_code, check_all=False):
         if files != [output]:
             sidecar["segments"] = [os.path.basename(path) for path in files]
             sidecar["bad_segments"] = [os.path.basename(path) for path in bad]  # 无法播放的分段
+            sidecar["kept_segments"] = [os.path.basename(path) for path in files if os.path.exists(keep_path(path))]
             for key in ("output_duration", "output_nb_frames", "output_bit_rate"):
                 sidecar.pop(key, None)  # 只是其中一段的数据，不能代表整个录像
         write_json(os.path.splitext(output)[0] + ".json", sidecar)
@@ -191,7 +212,7 @@ def finish(status, output, log_path, result, exit_code, check_all=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("starting", "finish", "refresh"))
+    parser.add_argument("command", choices=("starting", "finish", "refresh", "mark"))
     parser.add_argument("status_path")
     parser.add_argument("--log", default="", help="运行脚本的日志")
     parser.add_argument("--active", default="", help="正在录像的标记文件，写完结果后删除")
@@ -203,6 +224,8 @@ def main():
     status = load(args.status_path)
     active = active_output(args.active)
     output = active or output_from_log(args.log)
+    if args.command == "mark":
+        return 0 if active and mark(active) else 1
     if args.command == "starting":
         status = {
             "state": "starting",

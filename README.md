@@ -41,7 +41,7 @@ flowchart LR
 | USB 摄像头（MJPEG）720p30 | 代码已接入，只在电脑上用模拟摄像头验证过，未用真实摄像头和开发板验证 |
 | 有声 MP4 | 已实现，待上板验证；音画偏移未测量 |
 | 分段录像，中断后仍可播放 | 默认 3 分钟一段，每秒写盘一次；在电脑上用真实 ffmpeg 和强制结束进程验证过，未验证真正断电，未上板 |
-| 循环覆盖 | 空间不足时删除最旧的分段；默认关闭，用 `RECORD_APP_LOOP_MIN_FREE_MB` 开启。单元测试通过，未上板 |
+| 循环覆盖和重点标记 | 空间不足时删除最旧的分段，标记为重点的不删；默认关闭，用 `RECORD_APP_LOOP_MIN_FREE_MB` 开启。单元测试通过，未上板 |
 | HTTP MJPEG 预览 | 已实现，待上板验证；浏览器和 Qt 界面共用 |
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
 | 4K30 | 实验性，未验证，未开放 |
@@ -108,7 +108,7 @@ RECORD_APP_LOOP_MIN_FREE_MB=2048 bash scripts/run_record_app_live_mux.sh base 60
 bash scripts/run_record_app_live_mux.sh help
 ```
 
-后台启停使用 `scripts/record_app_control.sh start|stop|status`。录像默认分段保存为 `<名称>_part000.mp4`、`<名称>_part001.mp4`……。录像结束后，旁边会生成 `<名称>.json`，记录实际帧率、编码和写盘耗时等信息；状态和日志分别在 `media/test_output/record_app_status.json` 和 `logs/record_app_control/`。
+后台启停使用 `scripts/record_app_control.sh start|stop|status`。录像默认分段保存为 `<名称>_part000.mp4`、`<名称>_part001.mp4`……。录像过程中执行 `record_app_control.sh mark`，会把当前分段和前一段标记为重点。录像结束后，旁边会生成 `<名称>.json`，记录实际帧率、编码和写盘耗时等信息；状态和日志分别在 `media/test_output/record_app_status.json` 和 `logs/record_app_control/`。
 
 图形界面使用 `bash scripts/run_qt_frontend_real_screen.sh`；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
 
@@ -135,7 +135,7 @@ make test_preprocess       # 格式转换、去行填充、缩放旋转、水印
 make test_frame_worker     # 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧
 make test_preview          # JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止
 make test_ai               # 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理
-make test_record_panel     # 按键控制录像、状态对应的灯、脚本失败或卡住、状态文件损坏
+make test_record_panel     # 按键控制录像和标记重点、状态对应的灯、脚本失败或卡住、状态文件损坏
 make test_frontend         # Qt 界面：开始和停止的顺序、脚本卡住、状态文件损坏、预览重连，需要 Qt5
 make test_record_output    # 推流卡住或断开、麦克风失灵时，本地录像仍然完整
 make test_segment_recording  # 用真实的 ffmpeg（带 libx264、libx265）：分段不丢帧，强制结束后仍能播放

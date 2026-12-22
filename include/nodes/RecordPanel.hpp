@@ -17,7 +17,8 @@ struct RecordPanelConfig {
     std::string root = ".";  // 项目目录，从这里找 scripts/
     std::string status_path = "media/test_output/record_app_status.json";
     std::string mode = "base";    // 传给 record_app_control.sh start 的录像模式
-    int long_press_ms = 1000;     // 按住这么久算长按，目前不处理
+    int long_press_ms = 1000;     // 按住这么久算长按，录像时用来标记重点
+    int blink_ms = 400;           // 标记成功后录像灯熄灭这么久，失败后错误灯亮这么久
     int stale_ms = 5000;          // 录像中的状态文件超过这么久没更新，就让脚本检查一次
     int script_timeout_ms = 40000;  // 停止脚本自己最多等 25 秒，这里留出余量
 };
@@ -28,7 +29,7 @@ class RecordPanel {
 public:
     explicit RecordPanel(RecordPanelConfig config);
 
-    // 短按在松开时生效：空闲或出错时开始录像，录像时停止
+    // 松开时生效。短按：空闲或出错时开始录像，录像时停止。长按：录像时把当前内容标记为重点
     void onKey(bool pressed, std::uint64_t time_ns);
 
     // 需要定时调用：推进脚本、读取状态，返回现在应该亮的灯
@@ -40,7 +41,7 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     enum class Phase { Idle, Starting, Recording, Stopping, Error };
-    enum class Action { Refresh, StopPreview, Start, Stop };
+    enum class Action { Refresh, StopPreview, Start, Stop, Mark };
 
     void enqueue(Action action);
     void runCommands();
@@ -64,6 +65,8 @@ private:
     bool start_failed_ = false;  // 脚本没能启动录像，直到下一次按键或录像开始
     Clock::time_point deadline_;
     Clock::time_point refreshed_at_;
+    PanelLight blink_light_ = PanelLight::Off;
+    Clock::time_point blink_until_;
 };
 
 }  // namespace nodes

@@ -71,16 +71,21 @@ void RecordPanel::onKey(bool pressed, std::uint64_t time_ns)
         return;
     }
     pressed_ = false;
-    if (time_ns - pressed_at_ns_ >= static_cast<std::uint64_t>(config_.long_press_ms) * 1000000U) {
-        std::printf("record_panel: long press ignored\n");
-        return;
-    }
+    const bool long_press = time_ns - pressed_at_ns_ >= static_cast<std::uint64_t>(config_.long_press_ms) * 1000000U;
     if (user_action_) {
         std::printf("record_panel: busy, key ignored\n");
         return;
     }
 
     readStatus();
+    if (long_press) {
+        if (phase_ == Phase::Recording) {
+            enqueue(Action::Mark);
+        } else {
+            std::printf("record_panel: not recording, long press ignored\n");
+        }
+        return;
+    }
     switch (phase_) {
     case Phase::Idle:
     case Phase::Error:
@@ -108,6 +113,9 @@ PanelLight RecordPanel::update()
 
 PanelLight RecordPanel::light() const
 {
+    if (phase_ == Phase::Recording && Clock::now() < blink_until_) {
+        return blink_light_;
+    }
     // 保存期间录像灯继续亮，灯灭了才表示文件已经写完
     if (phase_ == Phase::Recording || phase_ == Phase::Stopping) {
         return PanelLight::Recording;
@@ -119,8 +127,10 @@ PanelLight RecordPanel::light() const
 
 void RecordPanel::enqueue(Action action)
 {
-    if (action == Action::Start || action == Action::Stop) {
+    if (action == Action::Start || action == Action::Stop || action == Action::Mark) {
         user_action_ = true;
+    }
+    if (action == Action::Start || action == Action::Stop) {
         start_failed_ = false;
     }
     if (action == Action::Refresh) {
@@ -141,7 +151,7 @@ std::vector<std::string> RecordPanel::commandLine(Action action) const
     if (action == Action::Start) {
         args.insert(args.end(), {"start", config_.mode});
     } else {
-        args.push_back(action == Action::Stop ? "stop" : "status");
+        args.push_back(action == Action::Stop ? "stop" : action == Action::Mark ? "mark" : "status");
     }
     return args;
 }
@@ -184,17 +194,22 @@ void RecordPanel::runCommands()
 void RecordPanel::finishCommand(bool ok)
 {
     running_ = false;
-    if (current_ == Action::Start || current_ == Action::Stop) {
+    if (current_ == Action::Start || current_ == Action::Stop || current_ == Action::Mark) {
         user_action_ = false;
+    }
+    if (current_ == Action::Mark) {
+        blink_light_ = ok ? PanelLight::Off : PanelLight::Error;
+        blink_until_ = Clock::now() + std::chrono::milliseconds(config_.blink_ms);
     }
     if (ok || current_ == Action::Refresh) {
         return;
     }
     // 停止失败不亮错误灯：可能只是还没保存完，最后的结果以状态文件为准。
     // 停止预览失败也继续：摄像头如果真被占用，开始录像会失败
-    start_failed_ = current_ == Action::Start;
-    std::fprintf(stderr, "record_panel: %s failed\n",
-                 current_ == Action::Start ? "start" : current_ == Action::Stop ? "stop" : "stop preview");
+    if (current_ == Action::Start) {
+        start_failed_ = true;
+    }
+    std::fprintf(stderr, "record_panel: %s failed\n", commandLine(current_).back().c_str());
 }
 
 // ---------- 录像状态 ----------

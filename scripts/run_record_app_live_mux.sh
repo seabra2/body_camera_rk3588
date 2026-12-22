@@ -164,6 +164,9 @@ trap : TERM
 mkdir -p "$(dirname "$output")"
 find_files
 if ((${#files[@]} > 0)); then # 同名的旧录像，包括它的所有分段
+  for file in "${files[@]}"; do
+    [[ ! -e "${file%.mp4}.keep" ]] || fail "refuse to overwrite marked recording: $file"
+  done
   rm -f -- "${files[@]}"
 fi
 if [[ -n "${RECORD_APP_ACTIVE_FILE:-}" ]]; then # 由 record_app_control.sh 设置。要写到磁盘，断电后才能找到
