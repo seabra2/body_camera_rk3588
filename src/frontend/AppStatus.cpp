@@ -78,6 +78,7 @@ bool AppStatus::parse(const QByteArray &json, AppStatus *status, QString *error)
     s.last_path = text("last_record_path");
     s.last_message = text("last_record_message");
     s.last_size_bytes = big("last_record_size_bytes");
+    s.segment_count = integer("segment_count");
     if (s.phase == Phase::Error && s.error_message.isEmpty()) {
         s.error_message = QStringLiteral("后端报告错误，没有说明原因（state=%1）").arg(text("state"));
     }

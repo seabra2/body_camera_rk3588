@@ -55,7 +55,7 @@ else:
 FAKE
 cat >"$WORK_DIR/record_app" <<'FAKE'
 #!/usr/bin/env python3
-"""假的录像程序。FAKE_SEGMENTS 是分段数，0 表示不分段。FAKE_MODE：normal、crash（中途退出）、broken（文件不完整）、stubborn（收到 SIGTERM 才停）、nocapture（没有画面）"""
+"""假的录像程序。FAKE_SEGMENTS 是分段数，0 表示不分段。FAKE_MODE：normal、crash（中途退出）、broken（文件不完整）、stubborn（收到 SIGTERM 才停）、nocapture（没有画面）、early（一开始就写出文件）"""
 import json
 import os
 import shutil
@@ -86,6 +86,17 @@ def write(state, **extra):
 
 
 write("running")
+
+
+def save():
+    count = int(os.environ.get("FAKE_SEGMENTS", "0"))
+    names = [f"{output[:-4]}_part{i:03d}.mp4" for i in range(count)] or [output]
+    for name in names:
+        open(name, "w").write("BAD" if mode == "broken" and name == names[-1] else "GOOD video")
+
+
+if mode == "early":
+    save()
 frames = [line for line in open(sys.argv[2]) if line.startswith("FRAME_COUNT=")][-1].strip()
 endless = frames == "FRAME_COUNT=0" or "RECORD_APP_PREVIEW_ONLY" in os.environ
 deadline = time.time() + (60 if endless else 0.3)
@@ -96,10 +107,7 @@ while not stop and time.time() < deadline:
 if mode == "nocapture":
     sys.exit(1)
 if output:
-    count = int(os.environ.get("FAKE_SEGMENTS", "0"))
-    names = [f"{output[:-4]}_part{i:03d}.mp4" for i in range(count)] or [output]
-    for name in names:
-        open(name, "w").write("BAD" if mode == "broken" and name == names[-1] else "GOOD video")
+    save()
 if mode in ("crash", "broken"):
     write("error", error_code="RECORD_APP_FAILED")
     sys.exit(1)
@@ -201,6 +209,7 @@ test_segments() {
   check '[[ "$(field last_record_path)" == "${base}_part002.mp4" && "$(field last_record_size_bytes)" == 30 ]]'
   check '[[ "$(field segments "$info")" == "['"'a_part000.mp4', 'a_part001.mp4', 'a_part002.mp4'"']" ]]'
   check '[[ "$(field output_codec_name "$info")" == h264 && "$(field output_nb_frames "$info")" == None ]]'
+  check '[[ "$(field segment_count)" == 3 && "$(field bad_segments "$info")" == "[]" ]]'
   check '[[ ! -e "$base.mp4" && ! -e "${base}_part007.mp4" ]]'
   for file in "${others[@]}"; do check '[[ "$(cat "$file")" == "GOOD old" ]]'; done
 
@@ -263,6 +272,38 @@ test_recover() {
   sleep 0.2
   check '[[ "$(field state)" == running ]]'
   check 'control status && [[ "$(field state)" == error && "$(field last_record_result)" == failed ]]'
+
+  # 断电：状态文件损坏，其中一段也坏了。凭标记文件找到录像，逐段检查
+  local base="$ROOT/media/cut" active="$control_dir/record_app.active"
+  export RECORD_APP_LIVE_MUX_OUTPUT="$base.mp4" FAKE_SEGMENTS=3
+  cut_power() {
+    check 'FAKE_MODE=early control start && wait_until "[[ \$(field state) == running && -e \"${base}_part002.mp4\" ]]"'
+    check '[[ "$(cat "$active")" == "$base.mp4" ]]'
+    kill -KILL -- "-$(cat "$control_dir/record_app.pid")"
+    sleep 0.2
+    rm -f "$base.json"
+  }
+  cut_power
+  echo BAD >"${base}_part001.mp4"
+  : >"$STATUS"
+  check 'control status && [[ "$(field state)" == error && "$(field last_record_result)" == failed ]]'
+  check '[[ "$(field last_record_message)" == *已录到的部分已保存* && "$(field segment_count)" == 3 ]]'
+  check '[[ "$(field last_record_path)" == "${base}_part002.mp4" && ! -e "$active" ]]'
+  check '[[ "$(field bad_segments "$base.json")" == "['"'cut_part001.mp4'"']" ]]'
+  check 'control status && [[ "$(field last_record_result)" == failed ]]'  # 只恢复一次，结果不变
+
+  # 断电后直接开始新的录像：先给上一次补写结果
+  cut_power
+  check 'RECORD_APP_LIVE_MUX_OUTPUT="$ROOT/media/next.mp4" control start && grep -q "recovering .*cut.mp4" "$ROOT/output"'
+  check '[[ "$(field result "$base.json")" == failed && "$(field bad_segments "$base.json")" == "[]" ]]'
+  check 'control stop && [[ "$(field last_record_result)" == stopped && ! -e "$active" ]]'
+
+  # 录像已经正常保存，只差最后的检查：不能算失败
+  echo "$base.mp4" >"$active"
+  echo '{"state": "stopped", "last_record_result": "stopped"}' >"$STATUS"
+  check 'control status && [[ "$(field state)" == stopped && "$(field last_record_result)" == stopped ]]'
+  check '[[ "$(field last_record_size_bytes)" == 30 && ! -e "$active" ]]'
+  unset RECORD_APP_LIVE_MUX_OUTPUT FAKE_SEGMENTS
 
   # 重启后进程号被别的程序占用：不能当成正在录像，更不能去停它
   setsid sleep 60 &

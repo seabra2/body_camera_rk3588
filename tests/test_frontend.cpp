@@ -363,7 +363,7 @@ public:
         after("start", R"({"state":"running","startup_state":"capturing","recording_active":true,"recording_elapsed_ms":3661000,
             "preview_url":"http://0.0.0.0:18080/stream.mjpg","rtsp_status":"unavailable","ai_status":"disabled","audio_status":"ok",
             "record_profile":"720p30","actual_capture_width":1280,"actual_capture_height":720,"actual_capture_fps":29.97})");
-        after("stop", R"({"state":"stopped","startup_state":"stopped","last_record_result":"stopped","last_record_path":"/x/a.mp4","last_record_size_bytes":1048576})");
+        after("stop", R"({"state":"stopped","startup_state":"stopped","last_record_result":"stopped","segment_count":3,"last_record_path":"/x/a.mp4","last_record_size_bytes":1048576})");
         config.root = dir_.path();
         config.status_path = path("status.json");
         config.poll_ms = 50;
@@ -570,7 +570,7 @@ void testWindow()
     click(window, "stop");
     CHECK(textOf(window, "state") == "正在保存");
     CHECK(waitFor([&]() { return textOf(window, "state") == "空闲"; }));
-    CHECK(textOf(window, "lastRecord").contains("1.0 MB") && textOf(window, "lastRecord").contains("a.mp4"));
+    CHECK(textOf(window, "lastRecord").contains("1.0 MB，3 段") && textOf(window, "lastRecord").contains("a.mp4"));
     CHECK(waitFor([&]() { return project.calls().value(project.calls().size() - 1) == "preview start done"; }));
     // 8081 上没有预览服务：连不上几次后重新启动空闲预览
     const int starts = project.calls().count("preview start");

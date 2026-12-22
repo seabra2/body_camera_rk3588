@@ -140,15 +140,16 @@ void RecordOutput::startMuxers(bool with_audio)
             local_failed_ = true;
         }
         muxer.segment_seconds = 0;
+        const auto path_of = [this](unsigned index) -> std::string {
+            if (config_.segment_seconds > 0U) {
+                return segmentPath(config_.mp4_path, index);
+            }
+            return index == 0U ? config_.mp4_path : "";
+        };
         if (config_.sync_interval_ms > 0) {
-            syncer_.start(
-                [this](unsigned index) -> std::string {
-                    if (config_.segment_seconds > 0U) {
-                        return segmentPath(config_.mp4_path, index);
-                    }
-                    return index == 0U ? config_.mp4_path : "";
-                },
-                config_.sync_interval_ms);
+            syncer_.start(path_of, config_.sync_interval_ms);
+        } else {
+            syncer_.start(path_of, 1000, [](int) { return 0; });  // 不写盘，但仍要统计段数
         }
     }
     if (!config_.rtsp_url.empty()) {

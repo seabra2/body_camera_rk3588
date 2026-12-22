@@ -165,6 +165,12 @@ find_files
 if ((${#files[@]} > 0)); then # 同名的旧录像，包括它的所有分段
   rm -f -- "${files[@]}"
 fi
+if [[ -n "${RECORD_APP_ACTIVE_FILE:-}" ]]; then # 由 record_app_control.sh 设置。要写到磁盘，断电后才能找到
+  echo "$output" >"$RECORD_APP_ACTIVE_FILE.tmp"
+  sync "$RECORD_APP_ACTIVE_FILE.tmp"
+  mv "$RECORD_APP_ACTIVE_FILE.tmp" "$RECORD_APP_ACTIVE_FILE"
+  sync "$(dirname "$RECORD_APP_ACTIVE_FILE")"
+fi
 say "mode=$MODE record_mode=$RECORD_MODE duration=${DURATION}s device=$device"
 say "output_mp4=$output" # record_app_status.py 从日志中读取这一行
 

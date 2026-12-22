@@ -366,8 +366,9 @@ QString MainWindow::lastRecordText() const
         return QStringLiteral("最近录像：无");
     }
     const QString name = QFileInfo(status.last_path).fileName();
-    return QStringLiteral("最近录像：已保存，%1 MB\n%2")
+    return QStringLiteral("最近录像：已保存，%1 MB%2\n%3")
         .arg(static_cast<double>(status.last_size_bytes) / (1024.0 * 1024.0), 0, 'f', 1)
+        .arg(status.segment_count > 1 ? QStringLiteral("，%1 段").arg(status.segment_count) : QString())
         .arg(last_record_->fontMetrics().elidedText(name, Qt::ElideMiddle, 250));
 }
 

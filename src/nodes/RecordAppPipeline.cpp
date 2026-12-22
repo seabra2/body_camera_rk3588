@@ -568,6 +568,7 @@ void RecordApp::updateStatus(const char *state, const char *startup_state, const
     }
     status_.audio_status = output_.audioStatus();
     status_.rtsp_status = output_.rtspStatus();
+    status_.segment_count = output_.syncStats().files;
     if (capture_started_ms_ > 0 && !preview_only_) {
         status_.recording_elapsed_ms = std::max<std::int64_t>(0, wallNowMs() - capture_started_ms_);
     }

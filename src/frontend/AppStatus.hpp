@@ -45,6 +45,7 @@ struct AppStatus {
     QString last_path;
     QString last_message;
     qint64 last_size_bytes = 0;
+    int segment_count = 0;
 
     // 解析失败时返回 false，不修改 status
     static bool parse(const QByteArray &json, AppStatus *status, QString *error);

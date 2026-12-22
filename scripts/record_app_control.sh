@@ -12,6 +12,8 @@ CONTROL_DIR="${RECORD_APP_CONTROL_DIR:-$ROOT_DIR/logs/record_app_control}"
 PID_FILE="$CONTROL_DIR/record_app.pid"
 STOP_FILE="$CONTROL_DIR/record_app.stop_requested"  # 存在表示用户要求停止，而不是录满时长
 LAST_LOG_FILE="$CONTROL_DIR/record_app.last_log"    # 最近一次录像的日志路径
+# 开始录像时写入录像路径，写完结果后删除。断电重启后它还在，说明上一次录像没有收尾
+export RECORD_APP_ACTIVE_FILE="$CONTROL_DIR/record_app.active"
 STOP_TIMEOUT_SEC="${RECORD_APP_STOP_TIMEOUT_SEC:-8}"
 STOP_LIMIT_SEC=25  # 界面最多等停止命令 30 秒
 export RECORD_APP_STATUS_PATH="${RECORD_APP_STATUS_PATH:-$ROOT_DIR/media/test_output/record_app_status.json}"
@@ -65,6 +67,10 @@ start() {
   fi
 
   mkdir -p "$CONTROL_DIR" "$(dirname "$RECORD_APP_STATUS_PATH")"
+  if [[ -f "$RECORD_APP_ACTIVE_FILE" ]]; then
+    echo "record_app_control: recovering interrupted recording $(cat "$RECORD_APP_ACTIVE_FILE")"
+    refresh
+  fi
   rm -f "$STOP_FILE"
   if [[ "${RECORD_APP_RECORD_MODE:-duration}" == manual && -z "${RECORD_APP_LIVE_MUX_OUTPUT:-}" ]]; then
     export RECORD_APP_LIVE_MUX_OUTPUT="$ROOT_DIR/media/test_output/record_app_manual_$(date +%Y%m%d_%H%M%S).mp4"
@@ -102,7 +108,7 @@ supervise() {
   VERIFY="${VERIFY:-0}" "$ROOT_DIR/scripts/run_record_app_live_mux.sh" "$@" || code=$?
   trap '' TERM
   echo "record_app_control: backend exited code=$code"
-  update_status finish --log "$(cat "$LAST_LOG_FILE")" --result "$(stop_result)" --exit-code "$code"
+  update_status finish --active "$RECORD_APP_ACTIVE_FILE" --log "$(cat "$LAST_LOG_FILE")" --result "$(stop_result)" --exit-code "$code"
 }
 
 stop() {
@@ -136,7 +142,7 @@ stop() {
 
 # 录像程序没有运行时，更新或改正状态文件
 refresh() {
-  update_status refresh --log "$(cat "$LAST_LOG_FILE" 2>/dev/null || true)" --result "$(stop_result)"
+  update_status refresh --active "$RECORD_APP_ACTIVE_FILE" --log "$(cat "$LAST_LOG_FILE" 2>/dev/null || true)" --result "$(stop_result)"
 }
 
 status() {

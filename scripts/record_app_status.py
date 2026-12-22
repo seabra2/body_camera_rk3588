@@ -4,9 +4,10 @@
 录像过程中 record_app 每秒写一次状态文件。这个脚本只在它没有运行时写：
   starting  启动录像之前，换掉上一次录像的内容
   finish    录像程序退出之后，检查 MP4 并写入结果，同时在 MP4 旁边生成同名的 .json 说明文件
-  refresh   查询状态时，更新磁盘和摄像头状态；上一次录像没来得及写结果（例如断电）时补写
+  refresh   查询状态时，更新磁盘和摄像头状态；上一次录像没来得及写结果（例如断电）时，检查每个分段并补写
 """
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -99,6 +100,8 @@ def recorded_files(output):
 
 def probe(mp4):
     """用 ffprobe 读取视频信息。读不出视频说明文件不完整，返回 None。"""
+    if os.path.getsize(mp4) == 0:
+        return None
     command = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-of", "json", "-show_entries",
                "stream=codec_name,width,height,avg_frame_rate,bit_rate,duration,nb_frames", mp4]
     try:
@@ -110,18 +113,35 @@ def probe(mp4):
     return {"output_" + key: int(value) if str(value).isdigit() else value for key, value in stream.items()}
 
 
-def finish(status, log_path, result, exit_code):
-    """根据录像文件和退出码得出结果，返回是否成功。"""
-    output = output_from_log(log_path)
+def active_output(path):
+    """没有收尾的录像的路径，没有时返回空字符串。"""
+    try:
+        with open(path, encoding="utf-8") as file:
+            return file.read().strip()
+    except OSError:
+        return ""
+
+
+def finish(status, output, log_path, result, exit_code, check_all=False):
+    """根据录像文件和退出码得出结果，返回是否成功。check_all 表示检查每一个分段。"""
     files = recorded_files(output)
     size = sum(os.path.getsize(path) for path in files)
-    # 前面的分段在切换时已经写完，中断只影响最后一段。从后往前找，最后一段刚开头就中断时用前一段的信息
-    mp4, video = files[-1] if files else output, None
-    for path in reversed(files):
-        video = probe(path) if os.path.getsize(path) > 0 else None
-        if video:
-            mp4 = path
-            break
+    mp4, video, bad = files[-1] if files else output, None, []
+    if check_all:
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            videos = dict(zip(files, pool.map(probe, files)))
+        bad = [path for path in files if not videos[path]]
+        for path in files:
+            if videos[path]:
+                mp4, video = path, videos[path]
+    else:
+        # 前面的分段在切换时已经写完，中断只影响最后一段。从后往前找，最后一段刚开头就中断时用前一段的信息
+        for path in reversed(files):
+            video = probe(path)
+            if video:
+                mp4 = path
+                break
+            bad.insert(0, path)
     captured = bool(status.get("capture_started_at"))
 
     error = ""
@@ -146,6 +166,7 @@ def finish(status, log_path, result, exit_code):
         "last_record_message": message,
         "last_record_path": mp4,
         "last_record_size_bytes": size,
+        "segment_count": len(files),
     })
     if size > 0:
         sidecar = {
@@ -161,6 +182,7 @@ def finish(status, log_path, result, exit_code):
         sidecar.update(video or {})
         if files != [output]:
             sidecar["segments"] = [os.path.basename(path) for path in files]
+            sidecar["bad_segments"] = [os.path.basename(path) for path in bad]  # 无法播放的分段
             for key in ("output_duration", "output_nb_frames", "output_bit_rate"):
                 sidecar.pop(key, None)  # 只是其中一段的数据，不能代表整个录像
         write_json(os.path.splitext(output)[0] + ".json", sidecar)
@@ -172,12 +194,15 @@ def main():
     parser.add_argument("command", choices=("starting", "finish", "refresh"))
     parser.add_argument("status_path")
     parser.add_argument("--log", default="", help="运行脚本的日志")
+    parser.add_argument("--active", default="", help="正在录像的标记文件，写完结果后删除")
     parser.add_argument("--result", choices=("completed", "stopped"), default="completed")
     parser.add_argument("--exit-code", type=int, default=0)
     args = parser.parse_args()
 
     ok = True
     status = load(args.status_path)
+    active = active_output(args.active)
+    output = active or output_from_log(args.log)
     if args.command == "starting":
         status = {
             "state": "starting",
@@ -192,14 +217,20 @@ def main():
             "video_fps": env_int("RECORD_APP_VIDEO_FPS"),
         }
     elif args.command == "finish":
-        ok = finish(status, args.log, args.result, args.exit_code)
-    elif status.get("state") in BUSY_STATES or status.get("last_record_result") == "running":
-        # 录像程序已经不在了，状态却还是“录像中”：监护进程没来得及收尾
-        finish(status, args.log, args.result, 1)
+        ok = finish(status, output, args.log, args.result, args.exit_code)
+    elif active and status.get("state") == "stopped":
+        # 录像程序已经正常保存，只是监护进程没来得及检查文件
+        result = status.get("last_record_result")
+        finish(status, output, args.log, result if result in ("completed", "stopped") else args.result, 0, True)
+    elif active or status.get("state") in BUSY_STATES or status.get("last_record_result") == "running":
+        # 录像程序已经不在了，却没有收尾，例如断电。这时状态文件也可能已经损坏
+        finish(status, output, args.log, args.result, 1, True)
     elif not status.get("state"):
         status.update(state="stopped", startup_state="stopped", last_record_result="none")
     update_device_info(status, args.status_path)
     write_json(args.status_path, status)
+    if active and args.command != "starting":
+        os.unlink(args.active)  # 结果已经写到磁盘才能删
     return 0 if ok else 1
 
 
