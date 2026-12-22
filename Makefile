@@ -73,6 +73,7 @@ NODE_PIPELINE_C_SRCS := \
 	$(COMMON_SRCS)
 OUTPUT_CPP_SRCS := \
 	src/nodes/AudioCaptureNode.cpp \
+	src/nodes/DiskSyncer.cpp \
 	src/nodes/FfmpegMuxer.cpp \
 	src/nodes/PacketWriter.cpp \
 	src/nodes/ProcessNode.cpp \

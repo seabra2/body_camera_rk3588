@@ -88,6 +88,7 @@ RecordOutputConfig makeOutputConfig(const DemoPipelineConfig &config, bool live_
 
     output.mp4_path = envString("RECORD_APP_LIVE_MUX_OUTPUT", siblingPath(config, "_record_app_live_mux.mp4"));
     output.segment_seconds = envUint("RECORD_APP_SEGMENT_SEC", 180U);
+    output.sync_interval_ms = static_cast<int>(std::min(envUint("RECORD_APP_SYNC_MS", 1000U), 60000U));
     output.rtsp_url = envString("RECORD_APP_RTSP_URL");
     output.audio_enabled = !envEnabled("RECORD_APP_DISABLE_AUDIO");
     output.audio.ffmpeg = output.ffmpeg;
@@ -501,6 +502,9 @@ bool RecordApp::finish(bool ok)
             std::fprintf(stderr, "record_app: local recording is incomplete: %s\n", status_.record_path.c_str());
             ok = false;
         }
+        const DiskSyncer::Stats sync = output_.syncStats();
+        std::printf("record_app: sync_summary files=%u syncs=%llu errors=%llu max_ms=%.2f\n", sync.files,
+                    static_cast<unsigned long long>(sync.syncs), static_cast<unsigned long long>(sync.errors), sync.max_ms);
         const PacketWriter::Stats writer = output_.writerStats();
         status_.writer_write_max_ms = writer.write_max_ms;
         status_.writer_write_over_100ms = writer.write_over_100ms;

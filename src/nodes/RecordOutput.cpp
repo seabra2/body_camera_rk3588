@@ -39,6 +39,13 @@ std::string segmentPath(const std::string &mp4_path, const std::string &number)
     return mp4_path.substr(0, stem) + "_part" + number + suffix;
 }
 
+std::string segmentPath(const std::string &mp4_path, unsigned index)
+{
+    char number[16];
+    std::snprintf(number, sizeof(number), "%03u", index);
+    return segmentPath(mp4_path, number);
+}
+
 // 给 ffmpeg 的分段文件名，编号由它填写。路径中原有的 % 要写成 %%
 std::string segmentPattern(const std::string &mp4_path)
 {
@@ -71,7 +78,7 @@ bool RecordOutput::open(const RecordOutputConfig &config)
     if (config.mp4_path.empty()) {
         record_path_ = config.raw_path;
     } else {
-        record_path_ = config.segment_seconds > 0U ? segmentPath(config.mp4_path, "000") : config.mp4_path;
+        record_path_ = config.segment_seconds > 0U ? segmentPath(config.mp4_path, 0U) : config.mp4_path;
     }
 
     if (!config.raw_path.empty()) {
@@ -92,6 +99,9 @@ bool RecordOutput::open(const RecordOutputConfig &config)
         if (!createParentDir(config.mp4_path)) {
             std::fprintf(stderr, "record_app: cannot create directory for %s: %s\n", config.mp4_path.c_str(), std::strerror(errno));
             return false;
+        }
+        // 同名的旧分段要先删掉，否则会被当成这次录的
+        for (unsigned i = 0; config.segment_seconds > 0U && ::unlink(segmentPath(config.mp4_path, i).c_str()) == 0; ++i) {
         }
         mp4_ = std::make_unique<FfmpegMuxer>(kRecordQueueBytes);
     }
@@ -130,6 +140,16 @@ void RecordOutput::startMuxers(bool with_audio)
             local_failed_ = true;
         }
         muxer.segment_seconds = 0;
+        if (config_.sync_interval_ms > 0) {
+            syncer_.start(
+                [this](unsigned index) -> std::string {
+                    if (config_.segment_seconds > 0U) {
+                        return segmentPath(config_.mp4_path, index);
+                    }
+                    return index == 0U ? config_.mp4_path : "";
+                },
+                config_.sync_interval_ms);
+        }
     }
     if (!config_.rtsp_url.empty()) {
         muxer.output = config_.rtsp_url;
@@ -200,10 +220,11 @@ bool RecordOutput::finish()
     audio_.stop();
     const bool raw_ok = !raw_ || raw_->finish();
     const bool mp4_ok = !mp4_ || mp4_->finish(-1);
+    const bool synced = syncer_.finish();  // 写盘出错说明磁盘上的数据可能不完整
     // 推流放在最后，不让它推迟录像文件落盘
     rtsp_.stop();
 
-    result_ = raw_ok && mp4_ok && !local_failed_;
+    result_ = raw_ok && mp4_ok && synced && !local_failed_;
     if (!config_.rtsp_url.empty()) {
         std::printf("record_app: rtsp_summary reconnects=%llu\n", static_cast<unsigned long long>(rtsp_.reconnects()));
     }

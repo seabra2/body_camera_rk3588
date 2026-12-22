@@ -32,6 +32,7 @@ env（没有设置的项使用 config/ 中对应的配置）:
   RECORD_APP_RECORD_MODE=duration|manual      manual 表示录到收到停止信号为止
   RECORD_APP_LIVE_MUX_OUTPUT=<文件.mp4>       分段时实际生成 文件_part000.mp4、文件_part001.mp4……
   RECORD_APP_SEGMENT_SEC=180                  每段的秒数，0 表示不分段
+  RECORD_APP_SYNC_MS=1000                     每隔多少毫秒把录像写到磁盘，0 表示交给系统决定
   RECORD_APP_CAPTURE_DEVICE=/dev/video11
   RECORD_APP_VIDEO_WIDTH、_HEIGHT、_FPS、_BITRATE_KBPS、_GOP、_PIXFMT
   RECORD_APP_PREVIEW_ENABLE=1                 网页预览，另有 _BIND、_PORT、_WIDTH、_HEIGHT、_FPS

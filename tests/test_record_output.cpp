@@ -16,6 +16,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -282,6 +283,57 @@ void testPacketWriter()
     CHECK(never_started.push(packetOf(10, 1), 0) && !never_started.finish());
 }
 
+void testDiskSyncer()
+{
+    const auto path_of = [](unsigned index) { return g_dir + "/sync_" + std::to_string(index); };
+    const auto inode = [](int fd) {
+        struct stat info {};
+        return ::fstat(fd, &info) == 0 ? info.st_ino : 0;
+    };
+    const auto inodeOf = [&](unsigned index) {
+        struct stat info {};
+        return ::stat(path_of(index).c_str(), &info) == 0 ? info.st_ino : 0;
+    };
+    {
+        // 文件还没出现时等待；切换时旧文件要再写一次；结束时写最后一次
+        std::mutex mutex;
+        std::vector<ino_t> synced;
+        const auto count = [&](ino_t file) {
+            std::lock_guard<std::mutex> lock(mutex);
+            return std::count(synced.begin(), synced.end(), file);
+        };
+        nodes::DiskSyncer syncer;
+        syncer.start(path_of, 10, [&](int fd) {
+            std::lock_guard<std::mutex> lock(mutex);
+            synced.push_back(inode(fd));
+            return ::fdatasync(fd);
+        });
+        sleepMs(50);
+        CHECK(syncer.stats().syncs == 0 && syncer.stats().files == 0);
+        writeFile(path_of(0), "a");
+        CHECK(waitUntil([&]() { return count(inodeOf(0)) >= 3; }));
+        writeFile(path_of(1), "b");
+        writeFile(path_of(2), "c");  // 两次检查之间换了不止一个文件，中间的也不能漏
+        CHECK(waitUntil([&]() { return count(inodeOf(2)) >= 1; }) && count(inodeOf(1)) == 1);
+        const auto before = count(inodeOf(0));
+        sleepMs(50);
+        CHECK(count(inodeOf(0)) == before);  // 已经写完的文件不再处理
+        CHECK(syncer.finish() && syncer.finish() && syncer.stats().files == 3 && syncer.stats().errors == 0);
+    }
+    {
+        // 间隔很长时，结束前也要写一次；写盘出错要报告
+        nodes::DiskSyncer syncer;
+        syncer.start(path_of, 60000, [](int) {
+            errno = EIO;
+            return -1;
+        });
+        const Clock::time_point start = Clock::now();
+        CHECK(!syncer.finish() && msSince(start) < 1000 && syncer.stats().errors >= 1);
+    }
+    nodes::DiskSyncer never_started;
+    CHECK(never_started.finish());
+}
+
 // ---------- 整体行为 ----------
 
 void testMuxerArgs()
@@ -326,6 +378,7 @@ void testEverythingWorks()
     CHECK(!output.writeVideo({}));
     CHECK(readFile(config.mp4_path) == video.sent && readFile(config.raw_path) == video.sent);
     CHECK(output.writerStats().bytes == video.sent.size());
+    CHECK(output.syncStats().syncs >= 3 && output.syncStats().files == 1 && output.syncStats().errors == 0);
 
     const Bytes audio = readFile(config.mp4_path + ".audio");
     CHECK(audio.size() >= 40U * 20U && audio.size() % 40U == 0U && audio[0] == 0xFF);
@@ -347,6 +400,16 @@ void testSegmentNames()
     CHECK(video.write(output, 30, 1000, 10) && output.finish());
     CHECK(contains(g_dir + "/calls", "-reset_timestamps 1") && contains(g_dir + "/calls", "/out/50%%d_part%03d.mp4"));
     CHECK(contains(g_dir + "/calls", "-f rtsp rtsp://ok"));
+
+    // 同名的旧分段要清掉，否则会被当成这次录的
+    config = makeConfig("again");
+    config.segment_seconds = 60;
+    const std::string stem = g_dir + "/out/again_part00";
+    writeFile(stem + "0.mp4", "old");
+    writeFile(stem + "1.mp4", "old");
+    nodes::RecordOutput again;
+    CHECK(again.open(config) && again.finish());
+    CHECK(::access((stem + "0.mp4").c_str(), F_OK) != 0 && ::access((stem + "1.mp4").c_str(), F_OK) != 0);
 }
 
 void testRtspStalled()
@@ -469,6 +532,7 @@ int main(int argc, char **argv)
         {"adts", testAdtsSplitter},
         {"process", testProcess},
         {"writer", testPacketWriter},
+        {"syncer", testDiskSyncer},
         {"args", testMuxerArgs},
         {"normal", testEverythingWorks},
         {"segment_names", testSegmentNames},

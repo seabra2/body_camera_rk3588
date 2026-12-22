@@ -250,6 +250,7 @@ void testSegments()
     CHECK(output.open(config));
     CHECK(writeFrames(output, config.codec, sent) == sent && output.finish());
     CHECK(std::string(output.audioStatus()) == "ok");
+    CHECK(output.syncStats().files == 4U && output.syncStats().errors == 0U);
 
     const std::vector<std::string> segments = segmentsOf(config.mp4_path);
     CHECK(segments.size() == 4U && !exists(config.mp4_path));
