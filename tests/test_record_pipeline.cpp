@@ -259,6 +259,30 @@ void testNormalRecording()
     CHECK(videoFrames(app.segment()) == 75 && decodeErrors(app.segment()).empty());
 }
 
+// 磁盘慢时，保存要花较长时间，不能算进录像时长
+void testSlowSave()
+{
+    // 只让写 MP4 的 ffmpeg 晚 1.5 秒退出
+    const std::string bin = g_dir + "/slow_save_bin";
+    std::string ffmpeg = run("command -v ffmpeg");
+    ffmpeg.erase(ffmpeg.find_last_not_of('\n') + 1U);
+    ::mkdir(bin.c_str(), 0755);
+    std::ofstream(bin + "/ffmpeg") << "#!/bin/sh\ncase \"$*\" in *a_part*) ;; *) exec " << ffmpeg << " \"$@\" ;; esac\n"
+                                   << ffmpeg << " \"$@\"\ncode=$?\nsleep 1.5\nexit $code\n";
+    ::chmod((bin + "/ffmpeg").c_str(), 0755);
+    ::setenv("PATH", (bin + ":" + std::getenv("PATH")).c_str(), 1);
+
+    const App app("slow_save", 75, 0);
+    CHECK(waitUntil([&]() { return app.field("state") == "stopping"; }));
+    const Clock::time_point stopping = Clock::now();
+    CHECK(app.stop(0) == 0);
+    CHECK(Clock::now() - stopping > std::chrono::milliseconds(1200));
+    CHECK(app.field("last_record_result") == "completed" && videoFrames(app.segment()) == 75);
+    const int elapsed_ms = std::atoi(app.field("recording_elapsed_ms").c_str());
+    CHECK(elapsed_ms >= 2200 && elapsed_ms <= 3100);
+    std::printf("slow save: elapsed_ms=%d\n", elapsed_ms);
+}
+
 // 待机 4 秒多再开始，录像要从 2 到 3 秒之前的关键帧开始，中间不丢帧，声音和画面对齐
 void testPreroll()
 {
@@ -543,7 +567,7 @@ int main()
     }
 
     std::fflush(stdout);
-    for (const auto test : {testNormalRecording, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs,
+    for (const auto test : {testNormalRecording, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs,
                             testPlates, testPlateReaderFails, testPassingCar, testPassingCarAfterPreroll}) {
         const pid_t pid = ::fork();
         if (pid == 0) {
