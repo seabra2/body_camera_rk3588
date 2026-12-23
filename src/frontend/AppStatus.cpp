@@ -55,6 +55,7 @@ bool AppStatus::parse(const QByteArray &json, AppStatus *status, QString *error)
     AppStatus s;
     s.startup_state = text("startup_state");
     s.phase = derivePhase(text("state"), s.startup_state, object.value(QLatin1String("recording_active")).toBool());
+    s.standby = text("state") == "standby";
     s.preview_url = text("preview_url");
     s.preview_status = text("preview_status");
     s.rtsp_status = text("rtsp_status");

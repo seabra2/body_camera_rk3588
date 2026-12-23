@@ -11,12 +11,6 @@ namespace frontend {
 
 namespace {
 
-QJsonObject readObject(const QString &path)
-{
-    QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
-}
-
 QJsonObject builtinProfile(const QString &id, const QString &name, int width, int height)
 {
     return {{"id", id}, {"name", name}, {"video_width", width}, {"video_height", height}, {"video_fps", 30},
@@ -30,6 +24,20 @@ QString sizeText(int width, int height, int fps)
 }
 
 }  // namespace
+
+QJsonObject readJsonFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+bool writeJsonFile(const QString &path, const QJsonObject &object)
+{
+    // 先写临时文件再改名，断电或磁盘满时不会留下半个文件
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(object).toJson()) >= 0 && file.commit();
+}
 
 QString RecordProfile::videoText() const
 {
@@ -64,7 +72,7 @@ QStringList RecordProfile::environment() const
 
 void RecordProfiles::load(const QString &profiles_path, const QString &selected_path)
 {
-    const QJsonObject root = readObject(profiles_path);
+    const QJsonObject root = readJsonFile(profiles_path);
     QJsonArray items = root.value("profiles").toArray();
     const auto append = [this](const QJsonObject &json) {
         RecordProfile profile;
@@ -87,7 +95,7 @@ void RecordProfiles::load(const QString &profiles_path, const QString &selected_
         append(builtinProfile("720p30", QStringLiteral("流畅 720P 30帧"), 1280, 720));
     }
 
-    selected_ = indexOf(readObject(selected_path).value("id").toString());
+    selected_ = indexOf(readJsonFile(selected_path).value("id").toString());
     if (selected_ < 0) {
         selected_ = qMax(0, indexOf(root.value("default_profile").toString("1080p30")));
     }
@@ -95,13 +103,7 @@ void RecordProfiles::load(const QString &profiles_path, const QString &selected_
 
 bool RecordProfiles::select(int index)
 {
-    if (index < 0 || index >= profiles_.size()) {
-        return false;
-    }
-    // 先写临时文件再改名，断电或磁盘满时不会留下半个文件
-    QDir().mkpath(QFileInfo(selected_path_).absolutePath());
-    QSaveFile file(selected_path_);
-    if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(profiles_.at(index).json).toJson()) < 0 || !file.commit()) {
+    if (index < 0 || index >= profiles_.size() || !writeJsonFile(selected_path_, profiles_.at(index).json)) {
         return false;
     }
     selected_ = index;

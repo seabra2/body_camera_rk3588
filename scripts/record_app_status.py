@@ -143,8 +143,9 @@ def active_output(path):
         return ""
 
 
-def finish(status, output, log_path, result, exit_code, check_all=False):
-    """根据录像文件和退出码得出结果，返回是否成功。check_all 表示检查每一个分段。"""
+def finish(status, output, log_path, result, exit_code, check_all=False, standby=False):
+    """根据录像文件和退出码得出结果，返回是否成功。check_all 表示检查每一个分段，
+    standby 表示程序一直在待机，没有开始录像。"""
     files = recorded_files(output)
     size = sum(os.path.getsize(path) for path in files)
     mp4, video, bad = files[-1] if files else output, None, []
@@ -173,6 +174,9 @@ def finish(status, output, log_path, result, exit_code, check_all=False):
         error = f"{message}，日志：{log_path}"
     elif result == "stopped" and not captured:
         result, message = "none", "录像还没开始就已停止"
+    elif standby:
+        result, message = "none", "待机预录异常中断"
+        error = f"{message}，日志：{log_path}"
     else:
         result, message = "failed", "录像失败，没有可用的录像文件"
         error = f"{message}，日志：{log_path}"
@@ -217,6 +221,7 @@ def main():
     parser.add_argument("status_path")
     parser.add_argument("--log", default="", help="运行脚本的日志")
     parser.add_argument("--active", default="", help="正在录像的标记文件，写完结果后删除")
+    parser.add_argument("--standby", action="store_true", help="程序一直在待机，没有开始录像")
     parser.add_argument("--result", choices=("completed", "stopped"), default="completed")
     parser.add_argument("--exit-code", type=int, default=0)
     args = parser.parse_args()
@@ -244,7 +249,7 @@ def main():
         status.update(state="standby", startup_state="starting", recording_active=False, error_code="", error_message="")
         status.pop("capture_started_at", None)
     elif args.command == "finish":
-        ok = finish(status, output, args.log, args.result, args.exit_code)
+        ok = finish(status, output, args.log, args.result, args.exit_code, standby=args.standby)
     elif active and status.get("state") == "stopped":
         # 录像程序已经正常保存，只是监护进程没来得及检查文件
         result = status.get("last_record_result")

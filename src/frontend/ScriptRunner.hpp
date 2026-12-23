@@ -13,7 +13,7 @@ namespace frontend {
 
 struct ScriptCommand {
     QString script;
-    QString argument;
+    QStringList arguments;
     QStringList environment;  // 追加的环境变量，每项为 KEY=VALUE
     int timeout_ms = 20000;
     // 执行结束后在界面线程中调用；ok 为 false 时 message 说明原因

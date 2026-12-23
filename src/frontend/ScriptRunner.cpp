@@ -31,7 +31,7 @@ ScriptRunner::ScriptRunner(QObject *parent) : QObject(parent)
     });
     connect(&timeout_, &QTimer::timeout, this, [this]() {
         const QString message = QStringLiteral("%1 %2 超过 %3 秒没有结束")
-                                    .arg(QFileInfo(current_.script).fileName(), current_.argument)
+                                    .arg(QFileInfo(current_.script).fileName(), current_.arguments.join(' '))
                                     .arg(current_.timeout_ms / 1000);
         process_.blockSignals(true);
         process_.kill();
@@ -62,7 +62,7 @@ void ScriptRunner::startNext()
     current_ = queue_.dequeue();
     process_.setProcessEnvironment(current_.fullEnvironment());
     timeout_.start(current_.timeout_ms);
-    process_.start(current_.script, {current_.argument}, QIODevice::ReadOnly);
+    process_.start(current_.script, current_.arguments, QIODevice::ReadOnly);
 }
 
 void ScriptRunner::finish(bool ok, const QString &message)

@@ -314,7 +314,7 @@ void testScriptRunner()
     const auto add = [&](const QString &path, const QString &argument, int timeout_ms = 5000) {
         ScriptCommand command;
         command.script = path;
-        command.argument = argument;
+        command.arguments = QStringList{argument};
         command.environment = QStringList{"EXTRA=a=b"};
         command.timeout_ms = timeout_ms;
         command.done = [&results, argument](bool ok, const QString &message) { results << argument + (ok ? ":ok:" : ":fail:") + message; };
@@ -355,7 +355,7 @@ public:
     {
         const QByteArray log = "#!/bin/bash\nR=\"$RECORD_APP_ROOT\"\n";
         write(path("scripts/record_app_control.sh"),
-              log + "echo \"record $1\" >> \"$R/calls\"\n[ \"$1\" = start ] && env | grep ^RECORD_APP_ | sort > \"$R/start_env\"\n"
+              log + "echo \"record $1\" >> \"$R/calls\"\nenv | grep ^RECORD_APP_ | sort > \"$R/$1_env\"\n"
                     "sleep 0.4\n[ -f \"$R/fail_$1\" ] && { echo \"原因 $1\"; exit 1; }\n"
                     "[ -f \"$R/after_$1\" ] && cp \"$R/after_$1\" \"$RECORD_APP_STATUS_PATH\"\necho \"record $1 done\" >> \"$R/calls\"\n",
               true);
@@ -365,6 +365,8 @@ public:
             "preview_url":"http://0.0.0.0:18080/stream.mjpg","rtsp_status":"unavailable","ai_status":"disabled","audio_status":"ok",
             "record_profile":"720p30","actual_capture_width":1280,"actual_capture_height":720,"actual_capture_fps":29.97})");
         after("stop", R"({"state":"stopped","startup_state":"stopped","last_record_result":"stopped","segment_count":3,"last_record_path":"/x/a.mp4","last_record_size_bytes":1048576})");
+        after("standby", R"({"state":"standby","startup_state":"capturing","last_record_result":"none","audio_status":"ok",
+            "preview_url":"http://0.0.0.0:18080/stream.mjpg","record_profile":"1080p30"})");
         config.root = dir_.path();
         config.status_path = path("status.json");
         config.poll_ms = 50;
@@ -397,7 +399,7 @@ void testRecordFlow()
     CHECK(controller.phase() == Phase::Idle && controller.canStart() && !controller.canStop());
     CHECK(waitFor([&]() { return !controller.previewUrl().isEmpty(); }));
     CHECK(controller.previewUrl() == QUrl("http://127.0.0.1:8081/stream.mjpg"));
-    CHECK(controller.selectProfile(1));
+    CHECK(controller.applySettings(1, 0));
     CHECK(waitFor([&]() { return project.calls().size() == 6; }));
     CHECK(project.calls().mid(2) == QStringList({"preview stop", "preview stop done", "preview start", "preview start done"}));
 
@@ -409,7 +411,7 @@ void testRecordFlow()
     CHECK(timer.elapsed() < 200);
     CHECK(controller.phase() == Phase::Starting && !controller.canStart() && !controller.canStop());
     CHECK(controller.previewUrl().isEmpty());
-    CHECK(!controller.selectProfile(0));
+    CHECK(!controller.applySettings(0, 0));
     changes = 0;
     CHECK(waitFor([&]() { return controller.phase() == Phase::Recording; }));
     CHECK(changes >= 4);  // 脚本执行期间界面仍在刷新
@@ -456,6 +458,110 @@ void testRecordFlow()
     CHECK(waitFor([&]() { return !controller.previewUrl().isEmpty(); }));
     controller.shutdown();
     CHECK(waitFor([&]() { return project.calls().value(project.calls().size() - 1) == "preview stop done"; }));
+}
+
+// 启用预录：空闲时待机，录像从待机开始，录完再回到待机
+void testStandby()
+{
+    FakeProject project;
+    const QUrl url("http://127.0.0.1:18080/stream.mjpg");
+    write(project.path("runtime/frontend_settings.json"), R"({"preroll_seconds":99})");
+    CHECK(RecorderController(project.config).prerollSeconds() == 30);
+    QFile::remove(project.path("runtime/frontend_settings.json"));
+    {
+        RecorderController controller(project.config);
+        controller.begin();
+        CHECK(controller.prerollSeconds() == 0);
+        CHECK(waitFor([&]() { return !controller.previewUrl().isEmpty(); }));
+        project.clearCalls();
+        CHECK(controller.applySettings(0, 10) && controller.previewUrl().isEmpty());
+        CHECK(waitFor([&]() { return controller.status().standby; }));
+        CHECK(project.calls() == QStringList({"preview stop", "preview stop done", "preview stop", "preview stop done", "record standby", "record standby done"}));
+        CHECK(controller.phase() == Phase::Idle && controller.canStart() && !controller.canStop() && !controller.canMark());
+        CHECK(controller.previewUrl() == url && controller.message().isEmpty());
+        const QStringList env = readText(project.path("standby_env")).split('\n');
+        CHECK(env.contains("RECORD_APP_PREROLL_SEC=10") && env.contains("RECORD_APP_RECORD_MODE=manual"));
+        CHECK(env.contains("RECORD_APP_PREVIEW_ENABLE=1") && env.contains("RECORD_APP_VIDEO_WIDTH=1920"));
+        CHECK(env.filter("RECORD_APP_LIVE_MUX_OUTPUT").isEmpty());
+        runFor(300);
+        CHECK(project.calls().size() == 6);  // 待机期间不重复启动，也不启动空闲预览
+        controller.shutdown();
+        CHECK(waitFor([&]() { return project.calls().contains("record stop done"); }));
+    }
+    QFile::remove(project.config.status_path);
+    project.clearCalls();
+
+    RecorderController controller(project.config);  // 设置保存下来，下次启动直接待机
+    CHECK(controller.prerollSeconds() == 10);
+    controller.begin();
+    CHECK(waitFor([&]() { return controller.status().standby; }));
+    bool preview_lost = false;
+    QObject::connect(&controller, &RecorderController::changed, [&]() { preview_lost = preview_lost || controller.previewUrl() != url; });
+    controller.start();
+    CHECK(controller.phase() == Phase::Starting);
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Recording; }));
+    CHECK(!preview_lost);  // 从待机开始录像时预览不中断
+    project.clearCalls();
+    controller.stop();
+    CHECK(waitFor([&]() { return controller.status().standby; }));
+    CHECK(project.calls().contains("record standby done") && !project.calls().contains("preview start"));
+    CHECK(controller.status().last_path == "/x/a.mp4" && controller.status().segment_count == 3);  // 待机时仍显示上一次的结果
+
+    // 关闭预录：停掉待机，回到空闲预览
+    project.clearCalls();
+    CHECK(controller.applySettings(0, 0));
+    CHECK(waitFor([&]() { return project.calls().contains("preview start done"); }));
+    CHECK(project.calls().contains("record stop done") && !controller.status().standby);
+
+    // 待机启动失败：说明原因，按间隔重试，仍然可以直接录像
+    write(project.path("fail_standby"), "");
+    CHECK(controller.applySettings(0, 5));
+    CHECK(waitFor([&]() { return controller.message().contains("待机预录启动失败：原因 standby"); }));
+    CHECK(controller.canStart());
+    project.clearCalls();
+    runFor(1500);
+    CHECK(project.calls().count("record standby") >= 1 && project.calls().count("record standby") <= 3);
+    controller.start();
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Recording; }));
+}
+
+// 预览正在启动时改配置：旧的停掉之后，要用新配置重新启动
+void testSettingsWhilePreviewStarts()
+{
+    FakeProject project;
+    RecorderController controller(project.config);
+    controller.begin();
+    CHECK(waitFor([&]() { return project.calls().contains("preview start"); }));
+    CHECK(controller.applySettings(1, 0));
+    CHECK(waitFor([&]() { return project.calls().count("preview start done") == 2; }));
+    CHECK(waitFor([&]() { return !controller.previewUrl().isEmpty(); }));
+}
+
+// 按键程序启动的待机：显示它的预览，不抢摄像头，退出时也不停掉它
+void testForeignStandby()
+{
+    FakeProject project;
+    write(project.config.status_path, R"({"state":"standby","startup_state":"capturing","preview_url":null})");
+    RecorderController controller(project.config);
+    controller.begin();
+    runFor(300);
+    CHECK(project.calls().isEmpty() && controller.previewUrl().isEmpty() && controller.canStart());
+    controller.shutdown();
+    runFor(300);
+    CHECK(project.calls().isEmpty());
+}
+
+// 待机正在启动时退出：要等它启动完再停，否则会一直占着摄像头
+void testShutdownWhileStandbyStarts()
+{
+    FakeProject project;
+    write(project.path("runtime/frontend_settings.json"), R"({"preroll_seconds":5})");
+    RecorderController controller(project.config);
+    controller.begin();
+    CHECK(waitFor([&]() { return project.calls().contains("record standby"); }));
+    controller.shutdown();
+    CHECK(waitFor([&]() { return project.calls().contains("record stop done"); }));
+    CHECK(project.calls().contains("record standby done"));
 }
 
 void testFailures()
@@ -572,6 +678,18 @@ void testWindow()
     window.findChild<QListWidget *>()->setCurrentRow(1);
     click(window, "applyProfile");
     CHECK(textOf(window, "profile") == "720p30" && textOf(window, "video") == "1280x720@30");
+    CHECK(!QFile::exists(project.path("runtime/frontend_settings.json")));
+    click(window, "openProfiles");
+    CHECK(window.findChild<QPushButton *>("preroll0")->isChecked());
+    click(window, "preroll10");
+    click(window, "applyProfile");
+    CHECK(waitFor([&]() { return textOf(window, "state") == "待机预录中"; }));
+    CHECK(waitFor([&]() { return textOf(window, "live") == "● 实时"; }) && enabled(window, "start"));
+    click(window, "openProfiles");
+    CHECK(window.findChild<QPushButton *>("preroll10")->isChecked());
+    click(window, "preroll0");
+    click(window, "applyProfile");
+    CHECK(waitFor([&]() { return textOf(window, "state") == "空闲" && project.calls().contains("record stop done"); }));
 
     click(window, "start");
     CHECK(textOf(window, "state") == "启动中" && !enabled(window, "start") && !enabled(window, "openProfiles"));
@@ -648,6 +766,10 @@ int main(int argc, char **argv)
         {"mjpeg", testMjpegClient},
         {"script", testScriptRunner},
         {"flow", testRecordFlow},
+        {"standby", testStandby},
+        {"settings_race", testSettingsWhilePreviewStarts},
+        {"foreign_standby", testForeignStandby},
+        {"shutdown_standby", testShutdownWhileStandbyStarts},
         {"failures", testFailures},
         {"stale", testStaleStatus},
         {"shutdown", testShutdownWhileStopping},

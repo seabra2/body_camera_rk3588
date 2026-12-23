@@ -119,7 +119,7 @@ RECORD_APP_RECORD_MODE=manual bash scripts/record_app_control.sh start base # �
 bash scripts/record_app_control.sh stop                                     # 停止录像；没有开始录像时停止待机
 ```
 
-待机会占用摄像头，不要和图形界面同时使用。按键程序可以自动待机，见 [录像按键和指示灯](drivers/record_panel/README.md)。
+图形界面在“录像配置”页可以开启预录，空闲时自动待机。待机会占用摄像头，界面正在显示空闲预览时，不要另外用命令待机。按键程序可以自动待机，见 [录像按键和指示灯](drivers/record_panel/README.md)。
 
 图形界面使用 `bash scripts/run_qt_frontend_real_screen.sh`；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
 

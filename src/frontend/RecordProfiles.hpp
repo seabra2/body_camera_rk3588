@@ -8,6 +8,9 @@
 
 namespace frontend {
 
+QJsonObject readJsonFile(const QString &path);  // 读不出来时返回空对象
+bool writeJsonFile(const QString &path, const QJsonObject &object);
+
 struct RecordProfile {
     QJsonObject json;  // 原样保存，空闲预览脚本会读取 selected_record_profile.json
     QString id;

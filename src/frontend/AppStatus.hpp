@@ -21,6 +21,7 @@ QString phaseText(Phase phase);
 // 后端状态文件中界面用到的部分
 struct AppStatus {
     Phase phase = Phase::Idle;
+    bool standby = false;  // 待机预录：还没有开始录像，phase 是 Idle，但录像程序占用着摄像头
     QString startup_state;
     QString preview_url;
     QString preview_status;

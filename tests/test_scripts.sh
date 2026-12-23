@@ -304,7 +304,8 @@ test_standby() {
   sleep 0.2
   check 'control status && [[ "$(field last_record_result)" == failed && "$(field last_record_path)" == "$ROOT/media/cut_part000.mp4" ]]'
 
-  check '! FAKE_MODE=crash control standby && [[ "$(field state)" == error ]]'
+  check '! FAKE_MODE=crash control standby && [[ "$(field state)" == error && "$(field last_record_result)" == none ]]'
+  check '[[ "$(field error_message)" == 待机预录异常中断* ]]'
   check '! RECORD_APP_PREROLL_SEC=5 "$ROOT/scripts/run_record_app_live_mux.sh" base 1 2>"$ROOT/output" && grep -q "standby" "$ROOT/output"'
 }
 

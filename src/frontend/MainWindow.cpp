@@ -1,5 +1,6 @@
 #include "MainWindow.hpp"
 
+#include <QButtonGroup>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -48,6 +49,8 @@ QPushButton:pressed { background: #1d4ed8; }
 QPushButton[role="stop"] { background: #b91c1c; border-color: #f87171; }
 QPushButton[role="mark"] { background: #b45309; border-color: #fbbf24; }
 QPushButton[role="plain"] { background: #1f2937; border-color: #64748b; }
+QPushButton[role="choice"] { background: #020617; border-color: #334155; }
+QPushButton[role="choice"]:checked { background: #1d4ed8; border-color: #60a5fa; }
 QPushButton:disabled { background: #334155; color: #94a3b8; border-color: #475569; }
 )";
 
@@ -301,11 +304,22 @@ QWidget *MainWindow::buildConfigPage()
     }
     auto *apply = withRole(new QPushButton(QStringLiteral("应用并返回")), "", "applyProfile");
     auto *cancel = withRole(new QPushButton(QStringLiteral("取消")), "plain", "cancelProfile");
-    connect(apply, &QPushButton::clicked, this, [this]() { applyProfile(); });
+    connect(apply, &QPushButton::clicked, this, [this]() { applySettings(); });
     connect(cancel, &QPushButton::clicked, this, [this]() {
         pages_->setCurrentIndex(0);
         refreshView();
     });
+
+    preroll_buttons_ = new QButtonGroup(page);
+    auto *preroll = new QHBoxLayout;
+    for (const int seconds : {0, 5, 10, 30}) {
+        const QByteArray name = "preroll" + QByteArray::number(seconds);
+        auto *button = withRole(new QPushButton(seconds == 0 ? QStringLiteral("关闭") : QStringLiteral("%1 秒").arg(seconds)),
+                                "choice", name.constData());
+        button->setCheckable(true);
+        preroll_buttons_->addButton(button, seconds);
+        preroll->addWidget(button);
+    }
 
     auto *buttons = new QHBoxLayout;
     buttons->addWidget(apply);
@@ -314,6 +328,9 @@ QWidget *MainWindow::buildConfigPage()
     layout->addWidget(withRole(new QLabel(QStringLiteral("录像配置")), "title"));
     layout->addWidget(withRole(new QLabel(QStringLiteral("选择后用于下一次录像")), "hint"));
     layout->addWidget(profile_list_, 1);
+    layout->addWidget(withRole(new QLabel(QStringLiteral("预录")), "title"));
+    layout->addWidget(withRole(new QLabel(QStringLiteral("录像开头带上按下“开始”之前的几秒。空闲时摄像头和编码器一直工作，耗电更多")), "hint"));
+    layout->addLayout(preroll);
     layout->addLayout(buttons);
     return page;
 }
@@ -323,13 +340,18 @@ QWidget *MainWindow::buildConfigPage()
 void MainWindow::openConfigPage()
 {
     profile_list_->setCurrentRow(controller_.profiles().selectedIndex());
+    if (QAbstractButton *button = preroll_buttons_->button(controller_.prerollSeconds())) {
+        button->setChecked(true);
+    }
     pages_->setCurrentIndex(1);
     refreshPreview();
 }
 
-void MainWindow::applyProfile()
+void MainWindow::applySettings()
 {
-    controller_.selectProfile(profile_list_->currentRow());  // 失败原因会显示在主页面上
+    // 设置文件里可能是别的秒数，这时没有按钮被选中，保持原值
+    const int preroll = preroll_buttons_->checkedId();
+    controller_.applySettings(profile_list_->currentRow(), preroll < 0 ? controller_.prerollSeconds() : preroll);  // 失败原因会显示在主页面上
     pages_->setCurrentIndex(0);
     refreshView();
 }
@@ -356,6 +378,9 @@ QString MainWindow::stateText() const
         if (step == "encoder_ready") {
             return QStringLiteral("编码器已就绪");
         }
+    }
+    if (controller_.phase() == Phase::Idle && controller_.status().standby) {
+        return controller_.status().startup_state == "capturing" ? QStringLiteral("待机预录中") : QStringLiteral("正在启动待机");
     }
     return phaseText(controller_.phase());
 }

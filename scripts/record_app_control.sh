@@ -186,12 +186,15 @@ launch() {
 # 监护进程。后台启动的程序默认忽略 SIGINT，所以停止时发给整组的 SIGINT 只有 record_app 会响应。
 # 对 SIGTERM 也只是等子进程退出（见 run_record_app_live_mux.sh），这样总能执行到收尾。
 supervise() {
-  local code=0
+  local code=0 standby=()
   trap : TERM
   VERIFY="${VERIFY:-0}" "$ROOT_DIR/scripts/run_record_app_live_mux.sh" "$@" || code=$?
   trap '' TERM
   echo "record_app_control: backend exited code=$code"
-  update_status finish --active "$RECORD_APP_ACTIVE_FILE" --log "$(cat "$LAST_LOG_FILE")" --result "$(stop_result)" --exit-code "$code"
+  if [[ -f "$STANDBY_FILE" ]]; then # 开始录像时会删掉，还在说明一直没有录像
+    standby=(--standby)
+  fi
+  update_status finish "${standby[@]}" --active "$RECORD_APP_ACTIVE_FILE" --log "$(cat "$LAST_LOG_FILE")" --result "$(stop_result)" --exit-code "$code"
 }
 
 stop() {

@@ -13,6 +13,8 @@ constexpr int kMaxReadFailures = 5;
 constexpr int kStartTimeoutMs = 20000;
 constexpr int kStopTimeoutMs = 30000;  // 脚本要等录像文件封装完成
 constexpr int kPreviewTimeoutMs = 10000;
+constexpr int kStandbyTimeoutMs = 20000;
+constexpr int kMaxPrerollSeconds = 30;  // 与 record_app_control.sh 相同
 constexpr int kMarkedNoticeMs = 2000;
 
 QString envOr(const char *name, const QString &fallback)
@@ -37,6 +39,8 @@ RecorderController::RecorderController(const ControllerConfig &config, QObject *
 {
     profiles_.load(envOr("RECORD_APP_RECORD_PROFILES", resolvePath("configs/record_profiles/record_profiles.json")),
                    resolvePath("runtime/selected_record_profile.json"));
+    settings_path_ = resolvePath("runtime/frontend_settings.json");
+    preroll_seconds_ = qBound(0, readJsonFile(settings_path_).value("preroll_seconds").toInt(), kMaxPrerollSeconds);
     connect(&poll_timer_, &QTimer::timeout, this, [this]() { poll(); });
 }
 
@@ -65,21 +69,24 @@ QString RecorderController::message() const
     if (status_.phase == Phase::Unreadable) {
         return QStringLiteral("读不到录像状态，请点“刷新状态”：%1").arg(read_error_);
     }
+    if (preroll_seconds_ > 0 && !idle_error_.isEmpty()) {
+        return idle_error_;  // 比状态文件里的说明更具体
+    }
     if (status_.phase == Phase::Error) {
         return status_.error_message;
     }
     if (status_.phase == Phase::Idle && status_.last_result == "failed") {
         return status_.last_message.isEmpty() ? QStringLiteral("上一次录像失败") : status_.last_message;
     }
-    return idle_preview_error_;
+    return idle_error_;
 }
 
 QUrl RecorderController::previewUrl() const
 {
-    if (pending_) {
+    if (pending_ && pending_phase_ == Phase::Stopping) {
         return QUrl();
     }
-    if (status_.phase == Phase::Recording) {
+    if (status_.phase == Phase::Recording || status_.standby) {  // 从待机开始录像时，预览不中断
         QUrl url(status_.preview_url);
         if (url.host() == "0.0.0.0") {  // 后端监听所有网卡，本机连接要用回环地址
             url.setHost("127.0.0.1");
@@ -106,14 +113,19 @@ void RecorderController::start()
                                            .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")));
     // 即使不是自己启动的也要停：上次异常退出时可能留下一个占着摄像头的预览进程
     idle_preview_running_ = false;
-    idle_preview_error_.clear();
+    idle_error_.clear();
     runner_.enqueue(previewCommand("stop"));
     runRecordScript("start",
-                    profiles_.selected().environment()
-                        << "RECORD_APP_RECORD_MODE=manual" << "RECORD_APP_LIVE_MUX_OUTPUT=" + output
-                        << "RECORD_APP_PREVIEW_ENABLE=1" << setting("RECORD_APP_PREVIEW_BIND", "0.0.0.0")
-                        << setting("RECORD_APP_PREVIEW_PORT", "8080"),
+                    recordEnvironment() << "RECORD_APP_LIVE_MUX_OUTPUT=" + output,
                     kStartTimeoutMs);
+}
+
+// 待机和从待机开始录像要使用相同的参数
+QStringList RecorderController::recordEnvironment() const
+{
+    return profiles_.selected().environment()
+           << "RECORD_APP_RECORD_MODE=manual" << "RECORD_APP_PREVIEW_ENABLE=1"
+           << setting("RECORD_APP_PREVIEW_BIND", "0.0.0.0") << setting("RECORD_APP_PREVIEW_PORT", "8080");
 }
 
 void RecorderController::stop()
@@ -154,22 +166,24 @@ void RecorderController::refresh()
     }
 }
 
-bool RecorderController::selectProfile(int index)
+bool RecorderController::applySettings(int profile, int preroll_seconds)
 {
     if (!canStart()) {
         return false;
     }
-    if (index == profiles_.selectedIndex()) {
+    const bool same_preroll = preroll_seconds == preroll_seconds_;
+    if (profile == profiles_.selectedIndex() && same_preroll) {
         return true;
     }
-    if (!profiles_.select(index)) {
+    if ((profile != profiles_.selectedIndex() && !profiles_.select(profile)) ||
+        (!same_preroll && !writeJsonFile(settings_path_, {{"preroll_seconds", preroll_seconds}}))) {
         control_error_ = QStringLiteral("保存录像配置失败");
         emit changed();
         return false;
     }
-    if (!config_.mock) {  // 预览尺寸可能变了：停掉旧的，下一次轮询会用新配置启动
-        idle_preview_running_ = false;
-        runner_.enqueue(previewCommand("stop"));
+    preroll_seconds_ = preroll_seconds;
+    if (!config_.mock) {
+        stopIdle();  // 停掉旧的，下一次轮询会用新配置启动
     }
     emit changed();
     return true;
@@ -182,11 +196,7 @@ void RecorderController::runRecordScript(const QString &command, const QStringLi
                            : command == "stop" ? QStringLiteral("停止录像")
                            : command == "mark" ? QStringLiteral("标记重点")
                                                : QStringLiteral("刷新状态");
-    ScriptCommand script;
-    script.script = resolvePath("scripts/record_app_control.sh");
-    script.argument = command;
-    script.environment = environment + QStringList{"RECORD_APP_ROOT=" + config_.root, "RECORD_APP_STATUS_PATH=" + config_.status_path};
-    script.timeout_ms = timeout_ms;
+    ScriptCommand script = recordCommand(command, environment, timeout_ms);
     script.done = [this, command, changes_phase, action](bool ok, const QString &output) {
         if (changes_phase) {  // 刷新状态期间用户可能又点了开始，不能把它的等待标记清掉
             pending_ = false;
@@ -208,6 +218,16 @@ void RecorderController::runRecordScript(const QString &command, const QStringLi
     emit changed();
 }
 
+ScriptCommand RecorderController::recordCommand(const QString &command, const QStringList &environment, int timeout_ms) const
+{
+    ScriptCommand script;
+    script.script = resolvePath("scripts/record_app_control.sh");
+    script.arguments = QStringList{command};
+    script.environment = environment + QStringList{"RECORD_APP_ROOT=" + config_.root, "RECORD_APP_STATUS_PATH=" + config_.status_path};
+    script.timeout_ms = timeout_ms;
+    return script;
+}
+
 // ---------- 状态 ----------
 
 void RecorderController::poll()
@@ -215,7 +235,7 @@ void RecorderController::poll()
     readStatus();
     if (!config_.mock) {
         checkStale();
-        maintainIdlePreview();
+        maintainIdle();
     }
     emit changed();
 }
@@ -230,8 +250,16 @@ void RecorderController::readStatus()
     }
     const bool opened = file.open(QIODevice::ReadOnly);
     read_error_ = opened ? QString() : file.errorString();
+    const AppStatus previous = status_;
     if (opened && AppStatus::parse(file.readAll(), &status_, &read_error_)) {
         read_failures_ = 0;
+        if (status_.last_result.isEmpty() || status_.last_result == "none") {  // 待机时文件里没有上一次录像的结果，要继续显示
+            status_.last_result = previous.last_result;
+            status_.last_path = previous.last_path;
+            status_.last_message = previous.last_message;
+            status_.last_size_bytes = previous.last_size_bytes;
+            status_.segment_count = previous.segment_count;
+        }
         return;
     }
     // 偶尔读不到时保留上一次的状态，避免界面闪烁和误操作
@@ -240,10 +268,10 @@ void RecorderController::readStatus()
     }
 }
 
-// 录像程序每秒更新一次状态。长时间没有更新说明它可能已经异常退出，由脚本检查并改正状态文件。
+// 录像和待机时，录像程序每秒更新一次状态。长时间没有更新说明它可能已经异常退出，由脚本检查并改正状态文件。
 void RecorderController::checkStale()
 {
-    if (!isBusy(status_.phase) || runner_.busy() ||
+    if ((!isBusy(status_.phase) && !status_.standby) || runner_.busy() ||
         QFileInfo(config_.status_path).lastModified().msecsTo(QDateTime::currentDateTime()) < config_.stale_ms ||
         (stale_checked_.isValid() && stale_checked_.elapsed() < config_.stale_ms)) {
         return;
@@ -252,7 +280,7 @@ void RecorderController::checkStale()
     refresh();
 }
 
-// ---------- 空闲预览 ----------
+// ---------- 空闲预览和待机 ----------
 
 QString RecorderController::idlePreviewPort() const
 {
@@ -263,39 +291,73 @@ ScriptCommand RecorderController::previewCommand(const QString &command) const
 {
     ScriptCommand script;
     script.script = resolvePath("scripts/preview_only_control.sh");
-    script.argument = command;
+    script.arguments = QStringList{command};
     script.environment = QStringList{"RECORD_APP_ROOT=" + config_.root, "RECORD_APP_IDLE_PREVIEW_PORT=" + idlePreviewPort()};
     script.timeout_ms = kPreviewTimeoutMs;
     return script;
 }
 
-void RecorderController::maintainIdlePreview()
+void RecorderController::maintainIdle()
 {
-    if (!canStart() || runner_.busy() || idle_preview_running_ ||
-        (idle_preview_failed_.isValid() && idle_preview_failed_.elapsed() < config_.preview_retry_ms)) {
+    // 已经在待机时什么都不做：它可能是按键程序启动的，也在使用摄像头
+    if (!canStart() || runner_.busy() || idle_preview_running_ || status_.standby ||
+        (idle_failed_.isValid() && idle_failed_.elapsed() < config_.preview_retry_ms)) {
         return;
     }
-    ScriptCommand script = previewCommand("start");  // 已经在运行时脚本直接返回成功
-    script.done = [this](bool ok, const QString &output) {
-        idle_preview_starting_ = false;
-        idle_preview_running_ = ok && canStart();
-        idle_preview_error_ = ok ? QString() : QStringLiteral("空闲预览启动失败：%1").arg(output.right(200));
+    const bool standby = preroll_seconds_ > 0;
+    if (standby) {
+        // 待机可能启动成功后又很快出错，不能连续重启
+        if (status_.phase == Phase::Error && standby_attempt_.isValid() && standby_attempt_.elapsed() < config_.preview_retry_ms) {
+            return;
+        }
+        standby_attempt_.start();
+        standby_started_ = true;
+        runner_.enqueue(previewCommand("stop"));  // 上次异常退出时留下的预览进程会占着摄像头
+    }
+    // 已经在运行时脚本直接返回成功
+    ScriptCommand script =
+        standby ? recordCommand("standby", recordEnvironment() << QStringLiteral("RECORD_APP_PREROLL_SEC=%1").arg(preroll_seconds_),
+                                kStandbyTimeoutMs)
+                : previewCommand("start");
+    script.done = [this, standby](bool ok, const QString &output) {
+        idle_starting_ = false;
+        idle_preview_running_ = ok && !standby && canStart();
+        idle_error_ = ok        ? QString()
+                      : standby ? QStringLiteral("待机预录启动失败：%1").arg(output.right(200))
+                                : QStringLiteral("空闲预览启动失败：%1").arg(output.right(200));
+        if (standby) {
+            readStatus();
+        }
         if (ok) {
-            idle_preview_failed_.invalidate();
+            idle_failed_.invalidate();
         } else {
-            idle_preview_failed_.start();
+            idle_failed_.start();
         }
         emit changed();
     };
-    idle_preview_starting_ = true;
+    idle_starting_ = true;
     runner_.enqueue(script);
+}
+
+void RecorderController::stopIdle()
+{
+    idle_preview_running_ = false;
+    idle_error_.clear();
+    idle_failed_.invalidate();
+    ScriptCommand stop_preview = previewCommand("stop");
+    // 预览可能正在启动，它的回调排在前面，会把标记又改成“运行中”，所以停掉之后再清一次
+    stop_preview.done = [this](bool, const QString &) { idle_preview_running_ = false; };
+    runner_.enqueue(stop_preview);
+    if (status_.standby || idle_starting_) {  // 没有待机时脚本什么也不做
+        runner_.enqueue(recordCommand("stop", {}, kStopTimeoutMs));
+    }
 }
 
 void RecorderController::idlePreviewLost()
 {
     if (idle_preview_running_) {
         idle_preview_running_ = false;
-        idle_preview_failed_.start();  // 稍后重试
+        idle_failed_.start();  // 稍后重试
         emit changed();
     }
 }
@@ -306,14 +368,21 @@ void RecorderController::shutdown()
     if (config_.mock) {
         return;
     }
-    const bool stop_preview = idle_preview_running_ || idle_preview_starting_;
-    // 预览脚本正在启动时要等它写好进程号，否则停不掉；用户已经点了开始或停止时也让脚本做完
-    runner_.drain(pending_ ? kStopTimeoutMs : 2000);
+    const bool stop_preview = idle_preview_running_ || (idle_starting_ && preroll_seconds_ == 0);
+    // 预览或待机正在启动时要等脚本写好进程号，否则停不掉；用户已经点了开始或停止时也让脚本做完
+    runner_.drain(pending_ ? kStopTimeoutMs : standby_started_ && runner_.busy() ? kStandbyTimeoutMs : 2000);
+    readStatus();  // 等待期间可能已经从待机开始录像，这时不能停
+    QList<ScriptCommand> commands;
     if (stop_preview) {
-        const ScriptCommand command = previewCommand("stop");
+        commands << previewCommand("stop");
+    }
+    if (standby_started_ && status_.standby) {
+        commands << recordCommand("stop", {}, kStopTimeoutMs);
+    }
+    for (const ScriptCommand &command : commands) {
         QProcess process;
         process.setProgram(command.script);
-        process.setArguments({command.argument});
+        process.setArguments(command.arguments);
         process.setProcessEnvironment(command.fullEnvironment());
         process.setStandardOutputFile(QProcess::nullDevice());
         process.setStandardErrorFile(QProcess::nullDevice());

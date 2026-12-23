@@ -8,6 +8,7 @@
 #include <QImage>
 #include <QMainWindow>
 
+class QButtonGroup;
 class QFrame;
 class QGridLayout;
 class QLabel;
@@ -54,7 +55,7 @@ private:
     void refreshView();
     void refreshPreview();
     void openConfigPage();
-    void applyProfile();
+    void applySettings();
 
     QString stateText() const;
     QString lastRecordText() const;
@@ -67,6 +68,7 @@ private:
     QStackedWidget *pages_ = nullptr;
     PreviewView *preview_ = nullptr;
     QListWidget *profile_list_ = nullptr;
+    QButtonGroup *preroll_buttons_ = nullptr;  // 每个按钮的编号就是秒数
     QLabel *top_info_ = nullptr;
     QLabel *live_badge_ = nullptr;
     QLabel *duration_ = nullptr;
