@@ -3,6 +3,7 @@
 #include "nodes/Json.hpp"
 #include "nodes/RuntimeStatus.hpp"
 
+#include <cmath>
 #include <cstdio>
 
 namespace nodes {
@@ -32,6 +33,19 @@ bool AiResultSink::write(const AiResult &result)
             .add("label", item.label)
             .add("score", static_cast<double>(item.score))
             .raw("box", box.str());
+        if (item.plate) {
+            const PlateInfo &plate = *item.plate;
+            std::string corners;
+            for (const Point &point : plate.corners) {
+                corners += (corners.empty() ? "" : ",") + std::to_string(std::lround(point.x)) + "," +
+                           std::to_string(std::lround(point.y));
+            }
+            json.add("plate", plate.text)
+                .add("plate_score", static_cast<double>(plate.confidence))
+                .add("color", plate.color)
+                .add("double_line", plate.double_line)
+                .raw("corners", "[" + corners + "]");
+        }
         detections += (detections.empty() ? "" : ",") + json.str();
     }
 

@@ -138,6 +138,8 @@ set(AI_SOURCES
   src/nodes/AiInferNode.cpp
   src/nodes/AiResultSink.cpp
   src/nodes/Letterbox.cpp
+  src/nodes/PlateCropper.cpp
+  src/nodes/PlateDecoder.cpp
   src/nodes/RknnModel.cpp
   src/nodes/YoloDecoder.cpp)
 add_library(ai STATIC ${AI_SOURCES})

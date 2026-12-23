@@ -1,5 +1,7 @@
 #include "nodes/Letterbox.hpp"
 
+#include "nodes/YuvToRgb.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <linux/videodev2.h>
@@ -9,11 +11,6 @@ namespace nodes {
 namespace {
 
 constexpr std::uint8_t kPadding = 114;  // YOLOv5 训练时补边用的灰色
-
-std::uint8_t clampToByte(int value)
-{
-    return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
-}
 
 // 缩放后的边长：取偶数，且不超出模型输入
 std::uint32_t scaledSize(std::uint32_t size, double scale, std::uint32_t limit)
@@ -85,13 +82,10 @@ const std::uint8_t *Letterbox::convert(const media::MediaFrame &frame)
         std::uint8_t *out =
             rgb_.data() + ((row + static_cast<std::size_t>(map_.top)) * width_ + static_cast<std::size_t>(map_.left)) * 3U;
         for (std::size_t x = 0; x < columns; ++x) {
-            // BT.601 有限范围，系数放大 256 倍
-            const int luma = 298 * (y[x] - 16) + 128;
-            const int u = uv[x & ~std::size_t{1}] - 128;
-            const int v = uv[x | 1U] - 128;
-            *out++ = clampToByte((luma + 409 * v) >> 8);
-            *out++ = clampToByte((luma - 100 * u - 208 * v) >> 8);
-            *out++ = clampToByte((luma + 516 * u) >> 8);
+            const Rgb rgb = yuvToRgb(y[x], uv[x & ~std::size_t{1}], uv[x | 1U]);
+            *out++ = rgb.r;
+            *out++ = rgb.g;
+            *out++ = rgb.b;
         }
     }
     return rgb_.data();

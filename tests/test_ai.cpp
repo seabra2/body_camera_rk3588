@@ -4,6 +4,7 @@
 #include "fake_rknn.hpp"
 #include "nodes/AiInferNode.hpp"
 #include "nodes/AiResultSink.hpp"
+#include "nodes/YoloDecoder.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -309,7 +310,7 @@ void testFailures()
         RknnModel model;
         CHECK(model.open(g_model) && g_fake_rknn.contexts == 2);
         const std::vector<std::uint8_t> rgb(640U * 640U * 3U);
-        CHECK(model.run(rgb.data()) && model.outputs()[0].data && g_fake_rknn.outputs_held == 1);
+        CHECK(model.run(rgb.data()) && model.outputs()[0].quantized && g_fake_rknn.outputs_held == 1);
     }
     CHECK(g_fake_rknn.contexts == 1 && g_fake_rknn.outputs_held == 0);
     CHECK(!RknnModel{}.run(nullptr));

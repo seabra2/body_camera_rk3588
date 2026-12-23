@@ -110,7 +110,7 @@ bool RknnModel::load(const std::string &path)
     }
     const bool nchw = attr.fmt == RKNN_TENSOR_NCHW;
     if (attr.n_dims != 4U || attr.dims[nchw ? 1 : 3] != 3U) {
-        return fail("model input must be an RGB image");
+        return fail("model input must be a 3-channel image");
     }
     input_height_ = attr.dims[nchw ? 2 : 1];
     input_width_ = attr.dims[nchw ? 3 : 2];
@@ -122,13 +122,14 @@ bool RknnModel::load(const std::string &path)
         if (ret != RKNN_SUCC) {
             return fail(failure("rknn_query(OUTPUT_ATTR)", ret));
         }
-        if (attr.n_dims != 4U || attr.fmt != RKNN_TENSOR_NCHW || attr.type != RKNN_TENSOR_INT8) {
-            return fail("model outputs must be int8 NCHW");
+        if (attr.n_dims < 2U || attr.n_dims > 4U || attr.dims[0] != 1U || (attr.n_dims == 4U && attr.fmt != RKNN_TENSOR_NCHW)) {
+            return fail("unsupported model output layout");
         }
-        QuantTensor output;
+        Tensor output;
+        output.is_quantized = attr.type == RKNN_TENSOR_INT8;
         output.channels = attr.dims[1];
-        output.rows = attr.dims[2];
-        output.columns = attr.dims[3];
+        output.rows = attr.n_dims > 2U ? attr.dims[2] : 1U;
+        output.columns = attr.n_dims > 3U ? attr.dims[3] : 1U;
         output.zero_point = attr.zp;
         output.scale = attr.scale;
         outputs_.push_back(output);
@@ -141,7 +142,7 @@ bool RknnModel::load(const std::string &path)
     return true;
 }
 
-bool RknnModel::run(const std::uint8_t *rgb)
+bool RknnModel::run(const std::uint8_t *image)
 {
     if (!runtime_) {
         return fail("model is not open");
@@ -149,7 +150,7 @@ bool RknnModel::run(const std::uint8_t *rgb)
     releaseOutputs();
 
     rknn_input input{};
-    input.buf = const_cast<std::uint8_t *>(rgb);  // 运行库只读取，接口没有写 const
+    input.buf = const_cast<std::uint8_t *>(image);  // 运行库只读取，接口没有写 const
     input.size = input_width_ * input_height_ * 3U;
     input.type = RKNN_TENSOR_UINT8;
     input.fmt = RKNN_TENSOR_NHWC;
@@ -162,10 +163,11 @@ bool RknnModel::run(const std::uint8_t *rgb)
         return fail(failure("rknn_run", ret));
     }
 
-    // want_float 为 0：直接取量化后的 int8，省去运行库对全部输出做一次转换
+    // INT8 输出直接取量化值，省去运行库对全部输出做一次转换；其他类型（例如 FP16）转换成 float
     runtime_->outputs.assign(outputs_.size(), rknn_output{});
     for (std::size_t i = 0; i < outputs_.size(); ++i) {
         runtime_->outputs[i].index = static_cast<std::uint32_t>(i);
+        runtime_->outputs[i].want_float = outputs_[i].is_quantized ? 0 : 1;
     }
     ret = rknn_outputs_get(runtime_->context, static_cast<std::uint32_t>(outputs_.size()), runtime_->outputs.data(),
                            nullptr);
@@ -176,20 +178,25 @@ bool RknnModel::run(const std::uint8_t *rgb)
 
     for (std::size_t i = 0; i < outputs_.size(); ++i) {
         const rknn_output &output = runtime_->outputs[i];
-        const std::size_t required = static_cast<std::size_t>(outputs_[i].channels) * outputs_[i].rows * outputs_[i].columns;
+        const std::size_t required = outputs_[i].size() * (outputs_[i].is_quantized ? sizeof(std::int8_t) : sizeof(float));
         if (!output.buf || output.size < required) {
             releaseOutputs();
             return fail("model returned a short output");
         }
-        outputs_[i].data = static_cast<const std::int8_t *>(output.buf);
+        if (outputs_[i].is_quantized) {
+            outputs_[i].quantized = static_cast<const std::int8_t *>(output.buf);
+        } else {
+            outputs_[i].real = static_cast<const float *>(output.buf);
+        }
     }
     return true;
 }
 
 void RknnModel::releaseOutputs()
 {
-    for (QuantTensor &output : outputs_) {
-        output.data = nullptr;
+    for (Tensor &output : outputs_) {
+        output.quantized = nullptr;
+        output.real = nullptr;
     }
     if (runtime_->outputs_held) {
         rknn_outputs_release(runtime_->context, static_cast<std::uint32_t>(runtime_->outputs.size()),

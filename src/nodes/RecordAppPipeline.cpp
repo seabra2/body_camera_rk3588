@@ -352,7 +352,7 @@ bool RecordApp::openAi()
         return true;
     }
     status_.ai_status = "unavailable";
-    if (!ai_.open(envString("RECORD_APP_AI_MODEL"), format_)) {
+    if (!ai_.open(envString("RECORD_APP_AI_MODEL"), format_, envString("RECORD_APP_AI_PLATE_MODEL"))) {
         std::fprintf(stderr, "ai: %s\n", ai_.error().c_str());
         return false;
     }
@@ -603,6 +603,10 @@ bool RecordApp::finish(bool ok)
         std::printf("record_app: ai_summary frames=%llu prepare_avg_ms=%.2f npu_avg_ms=%.2f decode_avg_ms=%.2f\n",
                     static_cast<unsigned long long>(ai.frames), ai.prepare_ms / frames, ai.npu_ms / frames,
                     ai.decode_ms / frames);
+        if (ai.plates > 0U) {
+            std::printf("record_app: plate_summary plates=%llu read_avg_ms=%.2f\n", static_cast<unsigned long long>(ai.plates),
+                        ai.read_ms / static_cast<double>(ai.plates));
+        }
     }
     for (const FrameWorker *branch : {&record_branch_, &preview_branch_, &ai_branch_}) {
         const FrameWorker::Stats stats = branch->stats();

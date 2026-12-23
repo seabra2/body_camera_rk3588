@@ -41,6 +41,7 @@ target_compile_definitions(ai_fake PRIVATE HAVE_RKNN_DETECTOR)
 target_include_directories(ai_fake SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/rknn_detector/include")
 target_link_libraries(ai_fake PUBLIC node_common media_base)
 add_unit_test(test_ai test_ai.cpp LINK ai_fake)
+add_unit_test(test_plate test_plate.cpp LINK ai_fake)
 
 if(JPEG_FOUND)
   add_unit_test(test_preview test_preview.cpp LINK preview)

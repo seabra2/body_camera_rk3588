@@ -84,7 +84,8 @@ def crop_plate(image, corners, double):
     if width < 2 or height < 2:
         return None
     target = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], np.float32)
-    plate = cv2.warpPerspective(image, cv2.getPerspectiveTransform(corners, target), (width, height))
+    plate = cv2.warpPerspective(image, cv2.getPerspectiveTransform(corners, target), (width, height),
+                                borderMode=cv2.BORDER_REPLICATE)
     if double:
         lower = plate[height // 3:]
         upper = cv2.resize(plate[:max(1, height * 5 // 12)], (lower.shape[1], lower.shape[0]))

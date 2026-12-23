@@ -123,9 +123,11 @@ bool makeFrames()
 
 // ---------- 在子进程中运行录像程序 ----------
 
+enum class Ai { Off, NpuHangs, Plates, PlateReaderFails };
+
 class App {
 public:
-    App(const std::string &name, int frame_count, int preroll_seconds, bool npu_hangs = false) : dir_(g_dir + "/" + name)
+    App(const std::string &name, int frame_count, int preroll_seconds, Ai ai = Ai::Off) : dir_(g_dir + "/" + name)
     {
         ::mkdir(dir_.c_str(), 0755);
         std::ofstream(dir_ + "/app.conf") << "DEVICE=/dev/fake\nWIDTH=320\nHEIGHT=240\nFPS=30\nPIXEL_FORMAT=NV12\nCODEC=h264\n"
@@ -142,12 +144,24 @@ public:
             } else {
                 ::setenv("RECORD_APP_LIVE_MUX_OUTPUT", mp4().c_str(), 1);
             }
-            if (npu_hangs) {
-                std::ofstream(dir_ + "/model.rknn") << "fake";
+            if (ai != Ai::Off) {
+                std::ofstream(dir_ + "/model.rknn") << (ai == Ai::NpuHangs ? "fake" : "plate_detect");
                 ::setenv("RECORD_APP_AI_ENABLE", "1", 1);
                 ::setenv("RECORD_APP_AI_MODEL", (dir_ + "/model.rknn").c_str(), 1);
                 g_fake_rknn.reset();
-                g_fake_rknn.hang = true;
+                g_fake_rknn.hang = ai == Ai::NpuHangs;
+            }
+            if (ai == Ai::Plates || ai == Ai::PlateReaderFails) {
+                std::ofstream(dir_ + "/reader.rknn") << "plate_read";
+                ::setenv("RECORD_APP_AI_PLATE_MODEL", (dir_ + "/reader.rknn").c_str(), 1);
+                ::setenv("RECORD_APP_AI_RESULT_PATH", results().c_str(), 1);
+                ::setenv("RECORD_APP_AI_INTERVAL", "1", 1);
+                g_fake_rknn.putPlate(1, 1, 20, 20, 0.6F, 0.3F, 0.9F, false, {-1, -0.4F, 1, -0.4F, 1, 0.4F, -1, 0.4F});
+                g_fake_rknn.readings.assign(1000, {{1, 0, 52, 0, 43, 0, 44}, 1});
+                if (ai == Ai::PlateReaderFails) {
+                    g_fake_rknn.fail = "rknn_run";
+                    g_fake_rknn.fail_model = FakeRknn::PlateRead;
+                }
             }
             if (!std::freopen((dir_ + "/log").c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
                 ::_exit(99);
@@ -161,6 +175,7 @@ public:
     std::string mp4() const { return dir_ + "/a.mp4"; }
     std::string segment() const { return dir_ + "/a_part000.mp4"; }
     std::string active() const { return dir_ + "/active"; }
+    std::string results() const { return dir_ + "/ai.jsonl"; }
 
     void requestStart(const std::string &path) const
     {
@@ -290,10 +305,30 @@ void testStartFails()
 // NPU 永远不返回：录像完整，程序仍能自己退出，否则摄像头一直被占用，下一次录像开始不了
 void testNpuHangs()
 {
-    const App app("npu_hangs", 75, 0, true);
+    const App app("npu_hangs", 75, 0, Ai::NpuHangs);
     CHECK(app.stop(0) == 0);
     CHECK(app.field("state") == "stopped" && app.field("last_record_result") == "completed");
     CHECK(app.field("ai_status") == "unavailable");
+    CHECK(videoFrames(app.segment()) == 75 && decodeErrors(app.segment()).empty());
+}
+
+// 边录像边识别车牌
+void testPlates()
+{
+    const App app("plates", 75, 0, Ai::Plates);
+    CHECK(app.stop(0) == 0);
+    CHECK(app.field("last_record_result") == "completed" && videoFrames(app.segment()) == 75);
+    const std::string results = readText(app.results());
+    CHECK(results.find("\"plate\":\"京A12\"") != std::string::npos && results.find("\"color\":\"蓝色\"") != std::string::npos);
+}
+
+// 车牌识别一直失败：只关闭 AI，录像完整
+void testPlateReaderFails()
+{
+    const App app("plate_reader_fails", 75, 0, Ai::PlateReaderFails);
+    CHECK(app.stop(0) == 0);
+    CHECK(app.field("state") == "stopped" && app.field("last_record_result") == "completed");
+    CHECK(app.field("ai_status") == "unavailable" && readText(app.results()).empty());
     CHECK(videoFrames(app.segment()) == 75 && decodeErrors(app.segment()).empty());
 }
 
@@ -399,7 +434,8 @@ int main()
     }
 
     std::fflush(stdout);
-    for (const auto test : {testNormalRecording, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs}) {
+    for (const auto test : {testNormalRecording, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs,
+                            testPlates, testPlateReaderFails}) {
         const pid_t pid = ::fork();
         if (pid == 0) {
             test();

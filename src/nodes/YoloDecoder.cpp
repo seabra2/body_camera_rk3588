@@ -52,7 +52,7 @@ struct Candidate {
     float bottom;
 };
 
-const Anchors *findAnchors(const QuantTensor &output, std::uint32_t input_width)
+const Anchors *findAnchors(const Tensor &output, std::uint32_t input_width)
 {
     for (const Anchors &anchors : kAnchors) {
         if (output.columns * anchors.stride == input_width) {
@@ -62,7 +62,7 @@ const Anchors *findAnchors(const QuantTensor &output, std::uint32_t input_width)
     return nullptr;
 }
 
-void collect(const QuantTensor &output, const Anchors &anchors, std::vector<Candidate> &candidates)
+void collect(const Tensor &output, const Anchors &anchors, std::vector<Candidate> &candidates)
 {
     const std::size_t cells = static_cast<std::size_t>(output.rows) * output.columns;
     const auto real = [&output](std::int8_t value) {
@@ -72,7 +72,7 @@ void collect(const QuantTensor &output, const Anchors &anchors, std::vector<Cand
     for (std::uint32_t a = 0; a < kAnchorsPerCell; ++a) {
         for (std::size_t cell = 0; cell < cells; ++cell) {
             // 同一个框的各个值相隔 cells 个元素
-            const std::int8_t *const box = output.data + static_cast<std::size_t>(a) * kValuesPerBox * cells + cell;
+            const std::int8_t *const box = output.quantized + static_cast<std::size_t>(a) * kValuesPerBox * cells + cell;
             const float objectness = real(box[4U * cells]);
             if (objectness < kMinScore) {
                 continue;  // 绝大多数格子在这里跳过
@@ -126,14 +126,14 @@ const char *cocoLabel(int class_id)
     return class_id >= 0 && class_id < static_cast<int>(kClasses) ? kLabels[class_id] : "unknown";
 }
 
-bool isYoloV5(const std::vector<QuantTensor> &outputs, std::uint32_t input_width, std::uint32_t input_height)
+bool isYoloV5(const std::vector<Tensor> &outputs, std::uint32_t input_width, std::uint32_t input_height)
 {
     if (outputs.size() != std::size(kAnchors)) {
         return false;
     }
     for (const Anchors &anchors : kAnchors) {
-        const auto matches = [&](const QuantTensor &output) {
-            return output.channels == kAnchorsPerCell * kValuesPerBox && output.columns * anchors.stride == input_width &&
+        const auto matches = [&](const Tensor &output) {
+            return output.is_quantized && output.channels == kAnchorsPerCell * kValuesPerBox && output.columns * anchors.stride == input_width &&
                    output.rows * anchors.stride == input_height;
         };
         if (std::none_of(outputs.begin(), outputs.end(), matches)) {
@@ -143,13 +143,13 @@ bool isYoloV5(const std::vector<QuantTensor> &outputs, std::uint32_t input_width
     return true;
 }
 
-std::vector<AiDetection> decodeYoloV5(const std::vector<QuantTensor> &outputs, std::uint32_t input_width,
+std::vector<AiDetection> decodeYoloV5(const std::vector<Tensor> &outputs, std::uint32_t input_width,
                                       const LetterboxMap &map)
 {
     std::vector<Candidate> candidates;
-    for (const QuantTensor &output : outputs) {
+    for (const Tensor &output : outputs) {
         const Anchors *const anchors = findAnchors(output, input_width);
-        if (output.data && anchors) {
+        if (output.quantized && anchors) {
             collect(output, *anchors, candidates);
         }
     }

@@ -3,6 +3,8 @@
 // 图片或视频先用 ffmpeg 转换，例如：
 //   ffmpeg -i test.jpg -vf scale=1280:720 -pix_fmt nv12 -f rawvideo frames.nv12
 //   build/ai_offline_detect frames.nv12 1280 720 result.jsonl
+// 识别车牌时依次加上车牌检测模型和车牌识别模型，模型的转换方法见 tools/plate/README.md：
+//   build/ai_offline_detect frames.nv12 1280 720 result.jsonl plate_detect.rknn plate_rec.rknn
 
 #include "nodes/AiInferNode.hpp"
 #include "nodes/AiResultSink.hpp"
@@ -16,8 +18,8 @@
 
 int main(int argc, char **argv)
 {
-    if (argc < 5 || argc > 6) {
-        std::fprintf(stderr, "usage: %s FRAMES.nv12 WIDTH HEIGHT OUTPUT.jsonl [MODEL.rknn]\n", argv[0]);
+    if (argc < 5 || argc > 7) {
+        std::fprintf(stderr, "usage: %s FRAMES.nv12 WIDTH HEIGHT OUTPUT.jsonl [MODEL.rknn [PLATE_MODEL.rknn]]\n", argv[0]);
         return 2;
     }
 
@@ -35,7 +37,7 @@ int main(int argc, char **argv)
         return 1;
     }
     nodes::AiInferNode ai;
-    if (!ai.open(argc == 6 ? argv[5] : "", frame)) {
+    if (!ai.open(argc > 5 ? argv[5] : "", frame, argc > 6 ? argv[6] : "")) {
         std::fprintf(stderr, "ai_offline_detect: %s\n", ai.error().c_str());
         return 1;
     }
@@ -59,8 +61,13 @@ int main(int argc, char **argv)
             return 1;
         }
         for (const nodes::AiDetection &item : result.detections) {
-            std::printf("frame=%llu %s %.2f x=%d y=%d w=%d h=%d\n", static_cast<unsigned long long>(frame.seq), item.label,
+            std::printf("frame=%llu %s %.2f x=%d y=%d w=%d h=%d", static_cast<unsigned long long>(frame.seq), item.label,
                         static_cast<double>(item.score), item.x, item.y, item.width, item.height);
+            if (item.plate) {
+                std::printf(" %s %s%s %.2f", item.plate->text.c_str(), item.plate->color, item.plate->double_line ? "双层" : "",
+                            static_cast<double>(item.plate->confidence));
+            }
+            std::printf("\n");
         }
     }
     if (input.gcount() != 0) {
@@ -77,5 +84,9 @@ int main(int argc, char **argv)
     std::printf("ai_offline_detect: frames=%llu prepare_avg_ms=%.2f npu_avg_ms=%.2f decode_avg_ms=%.2f\n",
                 static_cast<unsigned long long>(stats.frames), stats.prepare_ms / frames, stats.npu_ms / frames,
                 stats.decode_ms / frames);
+    if (stats.plates > 0U) {
+        std::printf("ai_offline_detect: plates=%llu read_avg_ms=%.2f\n", static_cast<unsigned long long>(stats.plates),
+                    stats.read_ms / static_cast<double>(stats.plates));
+    }
     return 0;
 }
