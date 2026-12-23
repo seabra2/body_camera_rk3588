@@ -1,4 +1,4 @@
-// 录像程序整个流程的测试：普通录像、待机预录、待机中直接停止、开始录像失败、NPU 卡死。
+// 录像程序整个流程的测试：普通录像、待机预录、待机中直接停止、开始录像失败、NPU 卡死、识别车牌。
 // 摄像头、编码器和 NPU 用假的代替（编码器依次送出事先编好的画面），其余是真实代码和真实的 ffmpeg（要带 libx264）。
 
 #include "fake_rknn.hpp"
@@ -18,6 +18,7 @@
 #include <functional>
 #include <iterator>
 #include <new>
+#include <sstream>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -123,7 +124,10 @@ bool makeFrames()
 
 // ---------- 在子进程中运行录像程序 ----------
 
-enum class Ai { Off, NpuHangs, Plates, PlateReaderFails };
+// Plates：一直有一辆车；PassingCar：分成 2 秒一段，名单中的车在第 kCarFrom 次检测时出现，第 kCarUntil 次之前离开
+enum class Ai { Off, NpuHangs, Plates, PassingCar, PlateReaderFails };
+constexpr std::size_t kCarFrom = 90;
+constexpr std::size_t kCarUntil = 165;
 
 class App {
 public:
@@ -151,13 +155,23 @@ public:
                 g_fake_rknn.reset();
                 g_fake_rknn.hang = ai == Ai::NpuHangs;
             }
-            if (ai == Ai::Plates || ai == Ai::PlateReaderFails) {
+            if (ai == Ai::Plates || ai == Ai::PassingCar || ai == Ai::PlateReaderFails) {
                 std::ofstream(dir_ + "/reader.rknn") << "plate_read";
                 ::setenv("RECORD_APP_AI_PLATE_MODEL", (dir_ + "/reader.rknn").c_str(), 1);
                 ::setenv("RECORD_APP_AI_RESULT_PATH", results().c_str(), 1);
                 ::setenv("RECORD_APP_AI_INTERVAL", "1", 1);
                 g_fake_rknn.putPlate(1, 1, 20, 20, 0.6F, 0.3F, 0.9F, false, {-1, -0.4F, 1, -0.4F, 1, 0.4F, -1, 0.4F});
-                g_fake_rknn.readings.assign(1000, {{1, 0, 52, 0, 43, 0, 44}, 1});
+                const FakeRknn::Reading car{{1, 0, 52, 0, 43, 0, 44, 0, 45, 0, 46, 0, 47}, 1};
+                g_fake_rknn.readings.assign(1000, car);
+                std::ofstream(dir_ + "/watch.csv") << (ai == Ai::PassingCar ? "京A12345,模拟：套牌\n" : "京A12346,别的车\n");
+                std::ofstream(dir_ + "/mark.sh") << "exec python3 scripts/record_app_status.py mark - --active '" << active() << "'\n";
+                ::setenv("RECORD_APP_PLATE_WATCHLIST", (dir_ + "/watch.csv").c_str(), 1);
+                ::setenv("RECORD_APP_MARK_SCRIPT", (dir_ + "/mark.sh").c_str(), 1);
+                if (ai == Ai::PassingCar) {
+                    ::setenv("RECORD_APP_SEGMENT_SEC", "2", 1);
+                    g_fake_rknn.readings.assign(kCarFrom, {});
+                    g_fake_rknn.readings.resize(kCarUntil, car);
+                }
                 if (ai == Ai::PlateReaderFails) {
                     g_fake_rknn.fail = "rknn_run";
                     g_fake_rknn.fail_model = FakeRknn::PlateRead;
@@ -176,6 +190,7 @@ public:
     std::string segment() const { return dir_ + "/a_part000.mp4"; }
     std::string active() const { return dir_ + "/active"; }
     std::string results() const { return dir_ + "/ai.jsonl"; }
+    std::string file(const std::string &name) const { return dir_ + "/" + name; }
 
     void requestStart(const std::string &path) const
     {
@@ -319,7 +334,93 @@ void testPlates()
     CHECK(app.stop(0) == 0);
     CHECK(app.field("last_record_result") == "completed" && videoFrames(app.segment()) == 75);
     const std::string results = readText(app.results());
-    CHECK(results.find("\"plate\":\"京A12\"") != std::string::npos && results.find("\"color\":\"蓝色\"") != std::string::npos);
+    CHECK(results.find("\"plate\":\"京A12345\"") != std::string::npos && results.find("\"color\":\"蓝色\"") != std::string::npos);
+
+    // 同一辆车只记一次；不在名单中，不标记重点
+    const std::string records = readText(app.file("a_plates.jsonl"));
+    CHECK(std::count(records.begin(), records.end(), '\n') == 1 && records.find("\"hit\":false") != std::string::npos);
+    CHECK(!exists(app.file("a_part000.keep")));
+}
+
+// 逐帧的画面校验值，按显示顺序排列。times 不为空时返回每帧的时刻（秒）
+std::vector<std::string> frameHashes(const std::string &input, std::vector<double> *times = nullptr)
+{
+    std::istringstream lines(run("ffmpeg -nostdin -v error -i " + input + " -map 0:v -vsync 0 -f framemd5 -"));
+    std::vector<std::string> hashes;
+    double time_base = 0.0;
+    for (std::string line; std::getline(lines, line);) {
+        long numerator = 0;
+        long denominator = 1;
+        long long pts = 0;
+        if (std::sscanf(line.c_str(), "#tb 0: %ld/%ld", &numerator, &denominator) == 2) {
+            time_base = static_cast<double>(numerator) / static_cast<double>(denominator);
+        } else if (std::sscanf(line.c_str(), "0, %*d, %lld,", &pts) == 1) {
+            hashes.push_back(line.substr(line.rfind(' ') + 1U));
+            if (times) {
+                times->push_back(static_cast<double>(pts) * time_base);
+            }
+        }
+    }
+    return hashes;
+}
+
+// 按 find_plate.py 给出的文件和秒数打开录像，看到的必须正好是第一次认出这辆车的那一帧
+void checkPlace(const App &app)
+{
+    // 编码器依次送出 g_frames，所以第 n 帧画面就是源视频的第 n 帧
+    const std::string results = readText(app.results());
+    const std::size_t seen = results.rfind("\"frame_seq\":", results.find("\"plate\":\"京A12345\""));
+    CHECK(seen != std::string::npos);
+    const std::vector<std::string> source = frameHashes(g_dir + "/source.h264");
+    const std::string want = source.at(std::strtoul(results.c_str() + seen + 12, nullptr, 10) % source.size());
+
+    const std::string place = run("python3 scripts/find_plate.py 京A12345 --hits --dir " + app.file(""));
+    CHECK(std::count(place.begin(), place.end(), '\n') == 1 && place.find("[命中：模拟：套牌]") != std::string::npos);
+    const std::size_t path = place.find('/');
+    const std::size_t end = place.find(" 第 ");
+    CHECK(path != std::string::npos && end != std::string::npos);
+    const double seconds = std::atof(place.c_str() + std::min(place.size(), end + std::strlen(" 第 ")));
+    std::vector<double> times;
+    const std::vector<std::string> frames = frameHashes(place.substr(path, end - path), &times);
+    const auto nearest = std::min_element(times.begin(), times.end(), [seconds](double a, double b) {
+        return std::fabs(a - seconds) < std::fabs(b - seconds);
+    });
+    const bool right = nearest != times.end() && frames[static_cast<std::size_t>(nearest - times.begin())] == want;
+    CHECK(right);
+    std::printf("place: %s", place.c_str());
+}
+
+// 名单中的车经过：能在分段录像里找到它，它出现过的分段都标为重点，离开之后的不标
+void testPassingCar()
+{
+    const App app("passing_car", 255, 0, Ai::PassingCar);
+    app.requestStart(app.mp4());  // 平时由运行脚本写入，标记脚本要读取
+    CHECK(app.stop(0) == 0);
+    CHECK(app.field("last_record_result") == "completed" && app.field("segment_count") == "5");
+    // 第 3 秒出现，第 5.5 秒离开：在第 2、3 段中；标记时会带上前一段
+    CHECK(exists(app.file("a_part001.keep")) && exists(app.file("a_part002.keep")));
+    CHECK(!exists(app.file("a_part003.keep")) && !exists(app.file("a_part004.keep")));
+    checkPlace(app);
+
+    // 断电时分段时间没有写完整，仍然能找到
+    std::ofstream(app.file("a_segments.csv")) << "a_part000.mp4,0.000000,2.0";
+    checkPlace(app);
+    std::remove(app.file("a_segments.csv").c_str());
+    checkPlace(app);
+}
+
+// 预录之后再识别到：时间从预录的开头算起
+void testPassingCarAfterPreroll()
+{
+    const App app("passing_car_preroll", 5, 2, Ai::PassingCar);
+    CHECK(waitUntil([&]() { return app.field("state") == "standby" && app.field("startup_state") == "capturing"; }));
+    sleepMs(3700);
+    CHECK(!exists(app.file("a_plates.jsonl")));
+    app.requestStart(app.mp4());
+    CHECK(waitUntil([&]() { return readText(app.file("a_plates.jsonl")).find("京A12345") != std::string::npos; }));
+    sleepMs(500);
+    CHECK(app.stop() == 0);
+    checkPlace(app);
 }
 
 // 车牌识别一直失败：只关闭 AI，录像完整
@@ -435,7 +536,7 @@ int main()
 
     std::fflush(stdout);
     for (const auto test : {testNormalRecording, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs,
-                            testPlates, testPlateReaderFails}) {
+                            testPlates, testPlateReaderFails, testPassingCar, testPassingCarAfterPreroll}) {
         const pid_t pid = ::fork();
         if (pid == 0) {
             test();

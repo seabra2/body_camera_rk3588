@@ -19,6 +19,7 @@ struct FfmpegMuxerConfig {
     std::string tool = "ffmpeg";
     std::string output;  // MP4 文件路径或 rtsp:// 地址。分段时是带 %03d 的文件名
     std::uint32_t segment_seconds = 0;  // 大于 0 时 MP4 每隔这么久在关键帧处换一个文件
+    std::string segment_list;  // 分段时，把每段的文件名和起止秒数写到这个 CSV 文件，空表示不写
     media::VideoCodec codec = media::VideoCodec::H264;
     bool rtsp = false;
     bool audio = false;  // 为 true 时必须真的有声音送来，否则 ffmpeg 会因为不知道声音的参数而失败

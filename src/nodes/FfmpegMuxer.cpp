@@ -56,6 +56,9 @@ std::vector<std::string> FfmpegMuxer::buildArgs(const FfmpegMuxerConfig &config)
         add({"-f", "segment", "-segment_time", std::to_string(config.segment_seconds), "-reset_timestamps", "1"});
         add({"-segment_format", "mp4", "-segment_format_options",
              std::string("movflags=") + kFragmentFlags + ":max_interleave_delta=" + kMaxInterleaveUs});
+        if (!config.segment_list.empty()) {
+            add({"-segment_list", config.segment_list, "-segment_list_type", "csv"});
+        }
     } else {
         add({"-movflags", kFragmentFlags});
     }

@@ -31,15 +31,27 @@ bool createParentDir(const std::string &path)
     return slash == std::string::npos || slash == 0U || utils_mkdir_p(path.substr(0, slash).c_str()) == 0;
 }
 
-// a.mp4 -> a_part<number>.mp4。record_app_status.py 和运行脚本按这个规则查找分段
-std::string segmentPath(const std::string &mp4_path, const std::string &number)
+// 去掉结尾的 .mp4
+std::string stemOf(const std::string &mp4_path)
 {
     const std::string suffix = ".mp4";
     std::size_t stem = mp4_path.size();
     if (stem >= suffix.size() && mp4_path.compare(stem - suffix.size(), suffix.size(), suffix) == 0) {
         stem -= suffix.size();
     }
-    return mp4_path.substr(0, stem) + "_part" + number + suffix;
+    return mp4_path.substr(0, stem);
+}
+
+// a.mp4 -> a_part<number>.mp4。record_app_status.py 和运行脚本按这个规则查找分段
+std::string segmentPath(const std::string &mp4_path, const std::string &number)
+{
+    return stemOf(mp4_path) + "_part" + number + ".mp4";
+}
+
+// 分段起止时间，scripts/find_plate.py 用它把录像中的时刻换算成文件和秒数
+std::string segmentListPath(const std::string &mp4_path)
+{
+    return stemOf(mp4_path) + "_segments.csv";
 }
 
 std::string segmentPath(const std::string &mp4_path, unsigned index)
@@ -134,6 +146,7 @@ bool RecordOutput::openMp4()
     // 同名的旧分段要先删掉，否则会被当成这次录的
     for (unsigned i = 0; config_.segment_seconds > 0U && ::unlink(segmentPath(path, i).c_str()) == 0; ++i) {
     }
+    ::unlink(segmentListPath(path).c_str());
     mp4_ = std::make_unique<FfmpegMuxer>(kRecordQueueBytes);
     return true;
 }
@@ -176,6 +189,7 @@ void RecordOutput::startMuxers(bool with_audio)
     if (mp4_) {
         muxer.segment_seconds = config_.segment_seconds;
         muxer.output = config_.segment_seconds > 0U ? segmentPattern(config_.mp4_path) : config_.mp4_path;
+        muxer.segment_list = config_.segment_seconds > 0U ? segmentListPath(config_.mp4_path) : "";
         if (!mp4_->start(muxer)) {
             local_failed_ = true;
         }

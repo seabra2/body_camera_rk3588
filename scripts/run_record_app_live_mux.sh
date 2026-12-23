@@ -39,6 +39,7 @@ env（没有设置的项使用 config/ 中对应的配置）:
   RECORD_APP_PREVIEW_ENABLE=1                 网页预览，另有 _BIND、_PORT、_WIDTH、_HEIGHT、_FPS
   RECORD_APP_RTSP_URL=rtsp://host:8554/live   同时推流
   RECORD_APP_DISABLE_AUDIO=1                  不录声音
+  RECORD_APP_PLATE_WATCHLIST=<文件.csv>       识别车牌时比对的名单，每行“车牌号,原因”。启用方法见 README
   AUDIO_DEVICE=plughw:CARD=rockchipes8388,DEV=0
   AUDIO_OFFSET_MS=0                           声音比画面早时用正数推后，晚时用负数提前，-2000 到 2000
   APPLY_REAL_CAMERA_IQ=0                      不修改系统的摄像头参数

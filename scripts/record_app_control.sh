@@ -15,6 +15,7 @@ LAST_LOG_FILE="$CONTROL_DIR/record_app.last_log"    # 最近一次录像的日�
 # 开始录像时写入录像路径，写完结果后删除。断电重启后它还在，说明上一次录像没有收尾
 # 待机时由 start 写入，录像程序看到它出现就开始录像
 export RECORD_APP_ACTIVE_FILE="$CONTROL_DIR/record_app.active"
+export RECORD_APP_MARK_SCRIPT="$SELF" # 识别到名单中的车牌时，录像程序用它标记重点
 STANDBY_FILE="$CONTROL_DIR/record_app.standby"      # 待机时存在，内容是录像模式
 STOP_TIMEOUT_SEC="${RECORD_APP_STOP_TIMEOUT_SEC:-8}"
 STOP_LIMIT_SEC=25  # 界面最多等停止命令 30 秒

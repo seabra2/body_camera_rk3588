@@ -5,6 +5,7 @@
 #include "nodes/Env.hpp"
 #include "nodes/FramePool.hpp"
 #include "nodes/FrameWorker.hpp"
+#include "nodes/PlateMonitor.hpp"
 #include "nodes/PreviewNode.hpp"
 #include "nodes/RecordOutput.hpp"
 #include "nodes/RuntimeStatus.hpp"
@@ -13,16 +14,15 @@
 #include "nodes/VideoEncoderNode.hpp"
 #include "nodes/VideoPreprocessNode.hpp"
 #include "nodes/VideoSourceNode.hpp"
+#include "nodes/WallClock.hpp"
 
 #include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -41,21 +41,6 @@ volatile std::sig_atomic_t g_stop_requested = 0;
 void onSignal(int)
 {
     g_stop_requested = 1;
-}
-
-std::int64_t wallNowMs()
-{
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-}
-
-std::string isoTime(std::int64_t wall_ms)
-{
-    const auto seconds = static_cast<std::time_t>(wall_ms / 1000);
-    char buffer[64];
-    struct tm local_tm {};
-    localtime_r(&seconds, &local_tm);
-    return std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S%z", &local_tm) ? buffer : "";
 }
 
 // 控制脚本启动录像的时刻，用来计算启动耗时。没有时返回 0。
@@ -137,6 +122,18 @@ PreprocessConfig makePreprocessConfig(const DemoPipelineConfig &config)
     return preprocess;
 }
 
+PlateMonitorConfig makePlateMonitorConfig()
+{
+    PlateMonitorConfig plates;
+    plates.voter.window_ms = std::max(1U, envUint("RECORD_APP_PLATE_WINDOW_MS", 5000U));
+    plates.voter.min_votes = std::max(1U, envUint("RECORD_APP_PLATE_MIN_VOTES", 3U));
+    plates.voter.min_score = static_cast<float>(std::min(envUint("RECORD_APP_PLATE_MIN_SCORE", 80U), 100U)) / 100.0F;
+    plates.voter.repeat_ms = std::int64_t{envUint("RECORD_APP_PLATE_REPEAT_SEC", 60U)} * 1000;
+    plates.watchlist_path = envString("RECORD_APP_PLATE_WATCHLIST");
+    plates.mark_script = envString("RECORD_APP_MARK_SCRIPT");
+    return plates;
+}
+
 PreviewConfig makePreviewConfig(const DemoPipelineConfig &config)
 {
     PreviewConfig preview;
@@ -184,7 +181,7 @@ constexpr int kBranchStopTimeoutMs = 3000;    // 录像保存完后，预览和 
 //
 //   摄像头 -> 预处理 -> 复制一次 --+--> 录像分支：编码 -> RecordOutput（MP4、裸码流、推流）
 //        （主线程）              +--> 预览分支：JPEG -> HTTP
-//                                +--> AI 分支：检测 -> JSONL
+//                                +--> AI 分支：检测 -> JSONL；识别车牌时 -> 去重、比对名单 -> 车牌记录
 //
 // 本地录像优先：摄像头、编码器和录像文件出错才算失败，预览和 AI 出错只关闭它们自己。
 // 仅预览模式（Qt 空闲时使用）没有录像和 AI 分支，这时预览出错就算失败。
@@ -223,6 +220,8 @@ private:
     PreviewNode preview_;
     AiInferNode ai_;
     AiResultSink ai_results_;
+    PlateMonitor plates_;
+    const bool plates_enabled_ = !envString("RECORD_APP_AI_PLATE_MODEL").empty();
     const std::uint32_t ai_interval_ = std::max(1U, envUint("RECORD_APP_AI_INTERVAL", 1U));  // 每隔几帧检测一次
     std::uint32_t ai_failures_ = 0;  // 连续失败次数
     RecordOutput output_;
@@ -361,6 +360,9 @@ bool RecordApp::openAi()
         return false;
     }
 
+    if (plates_enabled_) {
+        plates_.open(makePlateMonitorConfig());
+    }
     ai_opened_ = true;
     status_.ai_result_path = ai_results_.path();
     ai_branch_.start([this](const media::MediaFrame &frame, bool) {
@@ -376,6 +378,9 @@ bool RecordApp::openAi()
         if (!ai_results_.write(result)) {
             std::fprintf(stderr, "ai: cannot write %s\n", ai_results_.path().c_str());
             return false;
+        }
+        if (plates_enabled_) {
+            plates_.process(frame.time_us, result.detections, output_.recordStartUs(), output_.syncStats().files);
         }
         profiler_.recordStage("ai", start_ms, StageProfiler::nowMs());
         return true;
@@ -399,8 +404,12 @@ bool RecordApp::openOutput()
     if (standby_) {
         std::printf("record_app: standby, keeping last %u seconds in memory\n", prerollSeconds());
     } else {
+        const std::string mp4_path = makeOutputConfig(config_, live_mux_).mp4_path;
         if (live_mux_) {
-            startCleaner(makeOutputConfig(config_, live_mux_).mp4_path);
+            startCleaner(mp4_path);
+        }
+        if (ai_opened_ && plates_enabled_) {
+            plates_.beginRecording(mp4_path.empty() ? siblingPath(config_, ".mp4") : mp4_path);
         }
         std::printf("record_app: recording to %s, codec=%s\n", output_.recordPath().c_str(),
                     mpp_encoder_codec_name(config_.codec));
@@ -442,6 +451,9 @@ bool RecordApp::beginIfRequested()
     }
     status_.record_path = output_.recordPath();
     startCleaner(path);
+    if (ai_opened_ && plates_enabled_) {
+        plates_.beginRecording(path);
+    }
     markStarted(output_.prerollMs());
     std::printf("record_app: recording to %s, codec=%s preroll_ms=%lld\n", output_.recordPath().c_str(),
                 mpp_encoder_codec_name(config_.codec), static_cast<long long>(output_.prerollMs()));
@@ -607,6 +619,13 @@ bool RecordApp::finish(bool ok)
             std::printf("record_app: plate_summary plates=%llu read_avg_ms=%.2f\n", static_cast<unsigned long long>(ai.plates),
                         ai.read_ms / static_cast<double>(ai.plates));
         }
+    }
+    if (!ai_stuck && ai_opened_ && plates_enabled_) {
+        plates_.finish(output_.syncStats().files);
+        const PlateMonitor::Stats &plates = plates_.stats();
+        std::printf("record_app: vehicle_summary readings=%llu vehicles=%llu hits=%llu marks=%llu\n",
+                    static_cast<unsigned long long>(plates.readings), static_cast<unsigned long long>(plates.vehicles),
+                    static_cast<unsigned long long>(plates.hits), static_cast<unsigned long long>(plates.marks));
     }
     for (const FrameWorker *branch : {&record_branch_, &preview_branch_, &ai_branch_}) {
         const FrameWorker::Stats stats = branch->stats();

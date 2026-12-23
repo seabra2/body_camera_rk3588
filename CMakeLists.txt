@@ -144,8 +144,10 @@ set(AI_SOURCES
   src/nodes/YoloDecoder.cpp)
 # 识别结果的后续处理，与 NPU 无关
 add_library(plate_events STATIC
-  src/nodes/PlateVoter.cpp)
-target_link_libraries(plate_events PUBLIC node_common)
+  src/nodes/PlateMonitor.cpp
+  src/nodes/PlateVoter.cpp
+  src/nodes/PlateWatchlist.cpp)
+target_link_libraries(plate_events PUBLIC node_common media_base)
 
 add_library(ai STATIC ${AI_SOURCES})
 target_link_libraries(ai PUBLIC node_common media_base)
@@ -168,7 +170,7 @@ if(JPEG_FOUND)
     src/nodes/VideoEncoderNode.cpp
     src/nodes/VideoPreprocessNode.cpp
     src/nodes/VideoSourceNode.cpp)
-  target_link_libraries(pipeline PUBLIC demo_config frame_worker output preview rga_processor storage)
+  target_link_libraries(pipeline PUBLIC demo_config frame_worker output plate_events preview rga_processor storage)
 endif()
 
 # ---------- 程序 ----------

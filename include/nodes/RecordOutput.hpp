@@ -25,6 +25,7 @@ struct RecordOutputConfig {
     std::string raw_path;  // 裸码流文件，空表示不保存
     std::string mp4_path;  // MP4 文件，空表示不生成；与 raw_path 至少有一个
     // 大于 0 时 MP4 按这个时长分段：a.mp4 变成 a_part000.mp4、a_part001.mp4……
+    // 每段写完后，把它的起止时间记到 a_segments.csv
     std::uint32_t segment_seconds = 0;
     int sync_interval_ms = 1000;  // 每隔这么久把录像写到磁盘，0 表示交给系统决定
     // 大于 0 时先待机：只在内存中保留最近这么多秒，调用 begin() 才开始写文件。
@@ -63,6 +64,8 @@ public:
 
     // 录像开头有多少毫秒来自预录
     std::int64_t prerollMs() const { return preroll_ms_; }
+    // 录像第一帧的采集时刻（CLOCK_MONOTONIC，微秒），还没有开始时为 -1。可以在其他线程中调用
+    std::int64_t recordStartUs() const { return first_video_us_; }
     // 分段时是第一段的路径，待机时为空
     const std::string &recordPath() const { return record_path_; }
     const std::string &rtspUrl() const { return config_.rtsp_url; }
@@ -88,7 +91,7 @@ private:
     bool waiting_ = false;
     bool muxers_started_ = false;
     std::vector<TimedPacket> early_;     // 封装启动之前的数据，从第一个关键帧开始，启动时一次写入
-    std::int64_t first_video_us_ = -1;   // 第一个关键帧的时刻，更早的声音没有用
+    std::atomic<std::int64_t> first_video_us_{-1};  // 第一个关键帧的时刻，更早的声音没有用
     std::int64_t preroll_ms_ = 0;
     std::atomic<bool> audio_ok_{false};
     std::atomic<bool> local_failed_{false};

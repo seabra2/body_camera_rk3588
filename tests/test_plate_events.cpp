@@ -1,10 +1,16 @@
 // 车牌识别结果的后续处理：投票去重、比对名单、写记录、标记重点。不需要模型和开发板。
 
-#include "nodes/PlateVoter.hpp"
+#include "nodes/PlateMonitor.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -16,6 +22,7 @@ using nodes::PlateVoterConfig;
 
 int g_checks = 0;
 int g_failures = 0;
+std::string g_dir;
 
 #define CHECK(condition)                                                     \
     do {                                                                     \
@@ -190,15 +197,220 @@ void testConfig()
     CHECK(road.take() == "京A12345 ");
 }
 
+// ---------- 名单 ----------
+
+void write(const std::string &name, const std::string &text)
+{
+    std::ofstream(g_dir + "/" + name, std::ios::binary) << text;
+}
+
+std::string read(const std::string &name)
+{
+    std::ifstream file(g_dir + "/" + name, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+int count(const std::string &text, const std::string &part)
+{
+    int found = 0;
+    for (std::size_t pos = 0; (pos = text.find(part, pos)) != std::string::npos; pos += part.size()) {
+        ++found;
+    }
+    return found;
+}
+
+void testWatchlist()
+{
+    nodes::PlateWatchlist list;
+    CHECK(!list.load(g_dir + "/no_such_file.csv") && list.size() == 0U);
+    // 表格软件保存的格式：开头有 BOM、Windows 换行、带引号；中间夹着各种坏行
+    write("list.csv", "\xEF\xBB\xBF车牌号,原因\r\n京A12345, 模拟：套牌 \r\n\r\n# 说明\r\n沪B66666,\"未年检,\"\"多次\"\"\"\r\n"
+                      "A123,太短\r\n,没有车牌\r\n粤BD12345\r\n京A12345,重复\r\n\xBE\xA9\x41\x31\x32\x33\x34\x35,GBK\r\n"
+                      "京A00000,\xCC\xD7\r\n川A99999,最后一行没有换行");
+    CHECK(list.load(g_dir + "/list.csv") && list.size() == 4U);
+    const auto reason = [&](const char *plate) { return list.find(plate) ? *list.find(plate) : "-"; };
+    CHECK(reason("京A12345") == "模拟：套牌" && reason("沪B66666") == "未年检,\"多次\"");
+    CHECK(reason("粤BD12345").empty() && reason("川A99999") == "最后一行没有换行");
+    CHECK(reason("京A12346") == "-" && reason("京A1234") == "-" && reason("京A00000") == "-");  // 必须完全一致
+    write("empty.csv", "");
+    CHECK(list.load(g_dir + "/empty.csv") && list.size() == 0U);
+}
+
+// ---------- 记录和标记重点 ----------
+
+class Recording {
+public:
+    // 假的标记脚本把每次调用写进 marks；存在 slow、fail 文件时模拟对应的情况
+    explicit Recording(const std::string &watchlist = "京A12345,模拟：套牌\n", bool can_mark = true)
+    {
+        write("watch.csv", watchlist);
+        write("mark.sh", "cd '" + g_dir + "'\n[ -f slow ] && sleep 0.4\n[ -f hang ] && exec sleep 30\n"
+                         "echo \"$1\" >>marks\n[ ! -f fail ]\n");
+        for (const char *name : {"marks", "slow", "fail", "hang"}) {
+            ::unlink((g_dir + "/" + name).c_str());
+        }
+        nodes::PlateMonitorConfig config;
+        config.watchlist_path = g_dir + "/watch.csv";
+        config.mark_script = can_mark ? g_dir + "/mark.sh" : "";
+        config.mark_retry_ms = 50;
+        config.mark_timeout_ms = 1000;
+        monitor.open(config);
+        monitor.beginRecording(g_dir + "/video.mp4");
+    }
+
+    void see(const std::vector<AiDetection> &detections, unsigned segments, int frames = 5)
+    {
+        for (int i = 0; i < frames; ++i) {
+            now_us_ += 166000;
+            monitor.process(now_us_, detections, kStartUs, segments);
+        }
+    }
+
+    // 画面中没有车时继续推进，直到标记脚本运行够次数
+    bool marks(int expected, unsigned segments)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (count(read("marks"), "mark") < expected && std::chrono::steady_clock::now() < deadline) {
+            see({}, segments, 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        see({}, segments, 1);
+        return count(read("marks"), "mark") == expected;
+    }
+
+    static constexpr std::int64_t kStartUs = 7000000;  // 录像从这个时刻开始
+    nodes::PlateMonitor monitor;
+
+private:
+    std::int64_t now_us_ = kStartUs + 2000000;
+};
+
+void testRecords()
+{
+    Recording recording;
+    CHECK(recording.monitor.lastHit().id.empty());
+    recording.see({plate("沪B66666", 0.9F, "黄色")}, 1);
+    CHECK(recording.monitor.lastHit().id.empty() && recording.marks(0, 1));  // 不在名单中，不标记
+    recording.see({plate("京A12345"), plate("沪B66666")}, 1);
+    CHECK(recording.marks(1, 1));
+    recording.monitor.finish(1);
+
+    const std::string log = read("video_plates.jsonl");
+    CHECK(count(log, "\n") == 2);
+    const std::string first = log.substr(0, log.find('\n'));
+    CHECK(first.find("\"plate\":\"沪B66666\",\"color\":\"黄色\",\"double_line\":false,\"score\":0.900") != std::string::npos);
+    CHECK(first.find("\"recording\":\"video.mp4\",\"video_ms\":2166,\"hit\":false,\"reason\":\"\"}") != std::string::npos);
+    const std::string second = log.substr(first.size() + 1U);
+    CHECK(second.find("\"hit\":true,\"reason\":\"模拟：套牌\"") != std::string::npos);
+
+    const nodes::PlateMonitor::Hit hit = recording.monitor.lastHit();
+    CHECK(hit.id.size() == 36U && second.find("\"id\":\"" + hit.id + "\"") != std::string::npos);
+    CHECK(first.find(hit.id) == std::string::npos && hit.plate == "京A12345" && hit.reason == "模拟：套牌" && !hit.time.empty());
+    const nodes::PlateMonitor::Stats &stats = recording.monitor.stats();
+    CHECK(stats.vehicles == 2U && stats.hits == 1U && stats.marks == 1U && stats.readings == 15U);
+}
+
+void testMarkSegments()
+{
+    Recording recording;
+    recording.see({plate("京A12345")}, 0);
+    recording.see({}, 0, 20);
+    CHECK(count(read("marks"), "mark") == 0);  // 录像文件还没有出现，先等着
+    CHECK(recording.marks(1, 1));
+    recording.see({plate("京A12345")}, 1, 20);
+    CHECK(recording.marks(1, 1));  // 同一段只标一次
+    CHECK(recording.marks(1, 2));  // 换段时车已经不在画面里，不标
+    recording.see({plate("京A12345")}, 3, 20);
+    CHECK(recording.marks(2, 3));  // 又看到了，标记新的一段
+
+    // 脚本慢时不等它，也不重复启动
+    write("slow", "");
+    const auto start = std::chrono::steady_clock::now();
+    recording.see({plate("京A12345")}, 4, 20);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(300));
+    CHECK(recording.marks(3, 4));
+
+    // 停止录像时，还没标完的要等它标完
+    recording.see({plate("京A12345")}, 5, 1);
+    recording.monitor.finish(5);
+    CHECK(count(read("marks"), "mark") == 4 && recording.monitor.stats().marks == 4U);
+}
+
+void testMarkFailures()
+{
+    {
+        // 失败后隔一会儿重试，成功后不再标
+        Recording recording;
+        write("fail", "");
+        recording.see({plate("京A12345")}, 1);
+        CHECK(recording.marks(1, 1));
+        ::unlink((g_dir + "/fail").c_str());
+        CHECK(recording.marks(2, 1));
+        recording.see({plate("京A12345")}, 1, 20);
+        CHECK(recording.marks(2, 1) && recording.monitor.stats().marks == 1U);
+    }
+    {
+        // 一直失败就放弃，不影响记录
+        Recording recording;
+        write("fail", "");
+        recording.see({plate("京A12345")}, 1);
+        CHECK(recording.marks(5, 1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(recording.marks(5, 1) && recording.monitor.stats().marks == 0U);
+        CHECK(count(read("video_plates.jsonl"), "\n") == 1);
+    }
+    {
+        // 卡住的脚本不能让程序退不出来
+        Recording recording;
+        write("hang", "");
+        recording.see({plate("京A12345")}, 1);
+        const auto start = std::chrono::steady_clock::now();
+        recording.monitor.finish(1, 300);
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+    }
+    {
+        // 没有标记脚本、没有名单：只记录
+        Recording recording("京A12345,x\n", false);
+        recording.see({plate("京A12345")}, 1);
+        recording.monitor.finish(1);
+        CHECK(read("marks").empty() && recording.monitor.stats().hits == 1U);
+
+        nodes::PlateMonitor monitor;
+        nodes::PlateMonitorConfig config;
+        config.watchlist_path = g_dir + "/no_such_file.csv";
+        monitor.open(config);
+        monitor.beginRecording("/proc/no_such_folder/a.mp4");  // 记录也写不了
+        for (int i = 1; i < 10; ++i) {
+            monitor.process(i * 100000, {plate("京A12345")}, -1, 1);
+        }
+        monitor.finish(1);
+        CHECK(monitor.stats().vehicles == 1U && monitor.stats().hits == 0U);
+    }
+}
+
 }  // namespace
 
 int main()
 {
+    char dir[] = "/tmp/test_plate_events.XXXXXX";
+    if (!::mkdtemp(dir)) {
+        std::perror("mkdtemp");
+        return 1;
+    }
+    g_dir = dir;
     testOneVehicle();
     testMisread();
     testSimilarVehicles();
     testConfig();
+    testWatchlist();
+    testRecords();
+    testMarkSegments();
+    testMarkFailures();
 
+    if (g_failures == 0 && std::system(("rm -r -- '" + g_dir + "'").c_str()) != 0) {
+        std::printf("cannot remove %s\n", dir);
+    }
     std::printf("test_plate_events: checks=%d failures=%d\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
