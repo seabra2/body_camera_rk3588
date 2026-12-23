@@ -137,21 +137,11 @@ void VideoEncoderNode::close()
 
 int VideoEncoderNode::packetThunk(void *opaque, const void *data, std::size_t size, int)
 {
-    auto *node = static_cast<VideoEncoderNode *>(opaque);
-    if (!node) {
-        errno = EINVAL;
-        return -1;
-    }
-    return node->emitPacket(data, size) ? 0 : -1;
+    return static_cast<VideoEncoderNode *>(opaque)->emitPacket(data, size) ? 0 : -1;
 }
 
 bool VideoEncoderNode::emitPacket(const void *data, std::size_t size)
 {
-    if (!active_callback_) {
-        errno = EINVAL;
-        return false;
-    }
-
     media::EncodedVideoPacket packet;
     packet.data = data;
     packet.size = size;

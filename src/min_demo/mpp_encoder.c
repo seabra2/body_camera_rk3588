@@ -171,11 +171,6 @@ int mpp_encoder_open(MppEncoder *encoder, const MppEncoderConfig *config)
     MppCtx ctx = NULL;
     MppApi *mpi = NULL;
 
-    if (!encoder || !config) {
-        errno = EINVAL;
-        return -1;
-    }
-
     memset(encoder, 0, sizeof(*encoder));
     if (config->pixfmt != V4L2_PIX_FMT_NV12) {
         fprintf(stderr, "mpp_encoder: only NV12 input is supported\n");
@@ -242,10 +237,6 @@ fail:
 
 void mpp_encoder_close(MppEncoder *encoder)
 {
-    if (!encoder) {
-        return;
-    }
-
     /* 先销毁编码器，确保硬件不再访问缓冲，之后才能释放 */
     if (encoder->ctx) {
         mpp_destroy(encoder->ctx);
@@ -276,11 +267,6 @@ int mpp_encoder_write_headers(MppEncoder *encoder, MppEncoderPacketCallback call
 {
     MppPacket packet = NULL;
     int rc = 0;
-
-    if (!encoder || !encoder->ctx || !callback) {
-        errno = EINVAL;
-        return -1;
-    }
 
     if (mpp_packet_init_with_buffer(&packet, encoder->packet_buffer) != MPP_OK) {
         errno = ENOMEM;
@@ -412,8 +398,7 @@ int mpp_encoder_encode_frame(MppEncoder *encoder,
 {
     MppBuffer input;
 
-    if (!encoder || !encoder->ctx || encoder->pending_packet || !raw_frame || raw_size < encoder->frame_size ||
-        !callback) {
+    if (!encoder->ctx || encoder->pending_packet || raw_size < encoder->frame_size) {
         errno = EINVAL;
         return -1;
     }

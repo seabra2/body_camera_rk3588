@@ -86,7 +86,7 @@ int preview_image_load_nv12(PreviewImage *image, const uint8_t *data, size_t siz
     uint32_t row;
     uint32_t x;
 
-    if (!image->y || !data || stride_y < image->src_width || stride_uv < image->src_width ||
+    if (!image->y || stride_y < image->src_width || stride_uv < image->src_width ||
         size < (size_t)stride_y * image->src_height + (size_t)stride_uv * (image->src_height / 2U)) {
         errno = EINVAL;
         return -1;

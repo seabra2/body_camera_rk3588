@@ -82,7 +82,7 @@ void osd_overlay_fill_rect(uint8_t *y_plane, int width, int height, int stride_y
     const int bottom = y + rect_h > height ? height : y + rect_h;
     int row;
 
-    if (!y_plane || stride_y < width || left >= right) {
+    if (stride_y < width || left >= right) {
         return;
     }
     for (row = y < 0 ? 0 : y; row < bottom; ++row) {
@@ -104,7 +104,7 @@ void osd_overlay_draw_text(uint8_t *y_plane,
     int x = start_x;
     uint32_t draw_scale = scale ? scale : 1U;
 
-    if (!y_plane || !text || stride_y < width) {
+    if (stride_y < width) {
         return;
     }
 

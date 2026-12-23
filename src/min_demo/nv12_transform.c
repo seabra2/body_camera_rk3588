@@ -25,7 +25,7 @@ int nv12_transform_prepare(Nv12Transform *transform)
     Nv12Transform *t = transform;
     int swap;
 
-    if (!t || !is_valid_size(t->input_width, t->input_height)) {
+    if (!is_valid_size(t->input_width, t->input_height)) {
         return invalid("input size must be even and positive");
     }
     if (t->rotate != 0 && t->rotate != 90 && t->rotate != 180 && t->rotate != 270) {

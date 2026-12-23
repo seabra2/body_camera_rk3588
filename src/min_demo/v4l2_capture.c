@@ -39,7 +39,7 @@ static int is_mplane(const V4L2Capture *capture)
 
 uint32_t v4l2_capture_parse_pixfmt(const char *name)
 {
-    if (!name || strcmp(name, "YUYV") == 0) {
+    if (strcmp(name, "YUYV") == 0) {
         return V4L2_PIX_FMT_YUYV;
     }
     if (strcmp(name, "NV12") == 0) {
@@ -377,11 +377,6 @@ int v4l2_capture_open(V4L2Capture *capture,
 {
     int saved_errno;
 
-    if (!capture || !device) {
-        errno = EINVAL;
-        return -1;
-    }
-
     memset(capture, 0, sizeof(*capture));
 
     /*
@@ -485,7 +480,7 @@ int v4l2_capture_dequeue(V4L2Capture *capture, V4L2CaptureFrame *frame, int time
 {
     uint64_t deadline_ns;
 
-    if (!capture || capture->fd < 0 || !capture->streaming || !frame) {
+    if (capture->fd < 0 || !capture->streaming) {
         errno = EINVAL;
         return -1;
     }
@@ -547,7 +542,7 @@ int v4l2_capture_dequeue(V4L2Capture *capture, V4L2CaptureFrame *frame, int time
 
 int v4l2_capture_requeue(V4L2Capture *capture, const V4L2CaptureFrame *frame)
 {
-    if (!capture || capture->fd < 0 || !capture->streaming || !frame || frame->index >= capture->buffer_count) {
+    if (capture->fd < 0 || !capture->streaming || frame->index >= capture->buffer_count) {
         errno = EINVAL;
         return -1;
     }
@@ -558,7 +553,7 @@ void v4l2_capture_close(V4L2Capture *capture)
 {
     uint32_t i;
 
-    if (!capture || capture->fd < 0) {
+    if (capture->fd < 0) {
         return;
     }
 

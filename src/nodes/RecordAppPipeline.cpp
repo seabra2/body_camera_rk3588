@@ -772,10 +772,6 @@ int runRecordAppPipeline(const char *config_path)
 {
     DemoPipelineConfig config{};
 
-    if (!config_path) {
-        errno = EINVAL;
-        return 1;
-    }
     if (demo_pipeline_load_config(config_path, &config) != 0) {
         return 1;
     }

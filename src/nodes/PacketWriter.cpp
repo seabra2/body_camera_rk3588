@@ -49,7 +49,7 @@ bool PacketWriter::start(UniqueFd fd)
 
 bool PacketWriter::push(PacketBuffer packet, int timeout_ms)
 {
-    if (!packet || packet->empty()) {
+    if (packet->empty()) {
         return !failed_;
     }
 

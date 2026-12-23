@@ -81,10 +81,6 @@ int demo_pipeline_load_config(const char *path, DemoPipelineConfig *config)
     char codec[16] = "";
     char pixfmt[16] = "";
 
-    if (!path || !config) {
-        errno = EINVAL;
-        return -1;
-    }
     *config = default_config;
 
     const UtilsConfigField fields[] = {

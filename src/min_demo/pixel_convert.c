@@ -15,7 +15,7 @@ int yuyv_to_nv12(const uint8_t *src, uint32_t src_stride, uint32_t width, uint32
     uint32_t row;
     uint32_t x;
 
-    if (!src || !dst || !is_valid_size(width, height) || src_stride / 2U < width) {
+    if (!is_valid_size(width, height) || src_stride / 2U < width) {
         errno = EINVAL;
         return -1;
     }
@@ -49,7 +49,7 @@ int nv12_pack(uint8_t *data, uint32_t width, uint32_t height, uint32_t stride_y,
     uint8_t *dst = data;
     uint32_t row;
 
-    if (!data || !is_valid_size(width, height) || stride_y < width || stride_uv < width) {
+    if (!is_valid_size(width, height) || stride_y < width || stride_uv < width) {
         errno = EINVAL;
         return -1;
     }

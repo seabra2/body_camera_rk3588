@@ -145,7 +145,7 @@ int utils_mkdir_p(const char *path)
 {
     char current[PATH_MAX];
 
-    if (!path || path[0] == '\0') {
+    if (path[0] == '\0') {
         errno = EINVAL;
         return -1;
     }

@@ -33,7 +33,7 @@ void StageProfiler::recordStage(const char *name, std::int64_t start_ms, std::in
         return;
     }
     std::printf("record_app: profile stage=%s elapsed_ms=%lld\n",
-                name ? name : "unknown",
+                name,
                 static_cast<long long>(end_ms - start_ms));
 }
 

@@ -67,7 +67,7 @@ int mjpeg_decode_nv12(const uint8_t *data, size_t size, uint32_t width, uint32_t
     uint8_t *volatile buffer = NULL; /* volatile：longjmp 之后还要用它的值 */
     volatile int reason = EIO;
 
-    if (!data || size == 0U || !dst || width == 0U || height == 0U || width % 2U != 0U || height % 2U != 0U) {
+    if (size == 0U || width == 0U || height == 0U || width % 2U != 0U || height % 2U != 0U) {
         errno = EINVAL;
         return -1;
     }
