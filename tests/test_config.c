@@ -79,7 +79,7 @@ static void test_defaults(void)
     CHECK(strcmp(config.output_path, "media/test_output/min_demo.h264") == 0);
     CHECK(strcmp(config.mp4_output_path, "media/test_output/min_demo.mp4") == 0);
     CHECK(config.enable_mp4_mux == 1 && config.keep_raw_h264 == 1 && strcmp(config.mp4_mux_tool, "ffmpeg") == 0);
-    CHECK(config.preview_enable == 0 && strcmp(config.preview_bind, "0.0.0.0") == 0 && config.preview_port == 8080);
+    CHECK(config.preview_enable == 0 && strcmp(config.preview_bind, "127.0.0.1") == 0 && config.preview_port == 8080);
     CHECK(config.preview_jpeg_quality == 80 && config.preview_fps == 10 && config.preview_width == 0);
     CHECK(config.show_fps_overlay == 1 && strcmp(config.fps_overlay_position, "top-left") == 0);
     CHECK(config.fps_overlay_interval_ms == 500 && config.fps_overlay_font_scale == 1);
@@ -171,6 +171,7 @@ static void test_repository_configs(void)
     for (size_t i = 0; i < files.gl_pathc; ++i) {
         const char *path = files.gl_pathv[i];
         CHECK(load_file(path) == 0 && message[0] == '\0');
+        CHECK(strcmp(config.preview_bind, "127.0.0.1") == 0); /* 预览没有密码，默认只有本机能访问 */
         if (strstr(path, "real_camera")) {
             CHECK(strcmp(config.capture_device, "/dev/video-camera0") == 0 && config.width == 1920 && config.fps == 30);
             CHECK(config.pixfmt == V4L2_PIX_FMT_NV12 && strcmp(config.osd_device_id, "REAL-CAM-001") == 0);

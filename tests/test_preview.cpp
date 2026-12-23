@@ -281,26 +281,39 @@ void testPages()
 {
     MjpegServer server;
     CHECK(server.start(testServer()) && server.port() > 0);
-    const std::string page = readAll(connectTo(server.port(), get("/")));
-    CHECK(page.find("200 OK") != std::string::npos && page.find("/stream.mjpg") != std::string::npos);
-    CHECK(readAll(connectTo(server.port(), get("/other"))).find("404") != std::string::npos);
+    // 只有 /stream.mjpg，没有网页，也不提供车牌
+    for (const char *path : {"/", "/index.html", "/plates.json", "/plates.json?t=1", "/other"}) {
+        CHECK(readAll(connectTo(server.port(), get(path))).find("HTTP/1.0 404 ") == 0U);
+    }
     CHECK(readAll(connectTo(server.port(), "garbage\r\n\r\n")).find("404") != std::string::npos);
     CHECK(readAll(connectTo(server.port(), std::string(20000, 'x'))).empty());
 
-    // 车牌列表
-    CHECK(page.find("/plates.json") != std::string::npos);
-    const std::string empty = readAll(connectTo(server.port(), get("/plates.json")));
-    CHECK(empty.find("application/json; charset=utf-8") != std::string::npos && empty.substr(empty.size() - 6U) == "\r\n\r\n[]");
-    const std::string plates = R"([{"plate":"京A12345","hit":true}])";
-    server.setPlates(plates);
-    const std::string body = readAll(connectTo(server.port(), get("/plates.json?t=1")));
-    CHECK(body.substr(body.find("\r\n\r\n") + 4U) == plates);
-
     // 请求可以分几次到达
-    const UniqueFd slow = connectTo(server.port(), "GET / HT");
-    sleepMs(50);
-    CHECK(::send(slow.get(), "TP/1.0\r\n\r\n", 10, MSG_NOSIGNAL) == 10 && readAll(slow).find("200 OK") != std::string::npos);
     CHECK(!server.hasViewers());
+    const UniqueFd slow = connectTo(server.port(), "GET /stream.mjpg HT");
+    sleepMs(50);
+    CHECK(!server.hasViewers() && ::send(slow.get(), "TP/1.0\r\n\r\n", 10, MSG_NOSIGNAL) == 10);
+    CHECK(waitUntil([&] { return server.hasViewers(); }));
+}
+
+// 默认只有本机能访问；调试时可以改成 0.0.0.0
+void testBind()
+{
+    const auto reachable = [](int port, const char *ip) {
+        const UniqueFd fd(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(static_cast<std::uint16_t>(port));
+        address.sin_addr.s_addr = inet_addr(ip);
+        return ::connect(fd.get(), reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
+    };
+    MjpegServerConfig config;
+    config.port = 0;
+    MjpegServer server;
+    // 127.0.0.2 也是本机，但不是监听的地址，监听所有网卡时才连得上
+    CHECK(server.start(config) && reachable(server.port(), "127.0.0.1") && !reachable(server.port(), "127.0.0.2"));
+    config.bind = "0.0.0.0";
+    CHECK(server.start(config) && reachable(server.port(), "127.0.0.2"));
 }
 
 void testManyViewers()
@@ -317,9 +330,7 @@ void testManyViewers()
     CHECK(waitUntil([&] { return server.hasViewers(); }));
     sleepMs(100);
     CHECK(readAll(connectTo(server.port(), get("/stream.mjpg"))).find("503") != std::string::npos);
-    // 看画面的人满了，网页和车牌列表仍然能打开；连接总数也有上限
-    CHECK(readAll(connectTo(server.port(), get("/plates.json"))).find("200 OK") != std::string::npos);
-    CHECK(readAll(connectTo(server.port(), get("/"))).find("200 OK") != std::string::npos);
+    // 连接总数也有上限
     {
         std::vector<UniqueFd> silent;
         for (int i = 0; i < 8; ++i) {
@@ -474,6 +485,7 @@ int main()
     std::signal(SIGPIPE, SIG_DFL);  // 观看者断开时不应该产生 SIGPIPE
     testImage();
     testPages();
+    testBind();
     testManyViewers();
     testStalledViewer();
     testStopWithStalledViewers();

@@ -99,7 +99,7 @@ stateDiagram-v2
 
 ## 4. 预览为什么用 HTTP MJPEG
 
-后端已经为浏览器提供了 MJPEG，界面复用同一路，不需要再打开摄像头。格式是 HTTP 响应里连续的 JPEG，每张前面有 `Content-Length`，用 Qt 自带的网络和 JPEG 功能就能处理，所以重写时去掉了 GStreamer。
+摄像头由后端占用，界面要从后端取画面。后端在本机的一个端口上提供 MJPEG，默认只监听 `127.0.0.1`，除了画面没有别的内容。格式是 HTTP 响应里连续的 JPEG，每张前面有 `Content-Length`，用 Qt 自带的网络和 JPEG 功能就能处理，所以重写时去掉了 GStreamer。
 
 代价是带宽比 H.264 高，并且 JPEG 在界面线程中用 CPU 解码。默认预览为 640x360、10 帧/秒；开发板上的 CPU 占用和延迟未测量。
 

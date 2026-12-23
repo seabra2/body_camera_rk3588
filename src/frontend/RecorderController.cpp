@@ -88,7 +88,7 @@ QUrl RecorderController::previewUrl() const
     }
     if (status_.phase == Phase::Recording || status_.standby) {  // 从待机开始录像时，预览不中断
         QUrl url(status_.preview_url);
-        if (url.host() == "0.0.0.0") {  // 后端监听所有网卡，本机连接要用回环地址
+        if (url.host() == "0.0.0.0") {  // 调试时可以让后端监听所有网卡，界面在本机，连接要用回环地址
             url.setHost("127.0.0.1");
         }
         return url;
@@ -125,7 +125,7 @@ QStringList RecorderController::recordEnvironment() const
 {
     return profiles_.selected().environment()
            << "RECORD_APP_RECORD_MODE=manual" << "RECORD_APP_PREVIEW_ENABLE=1"
-           << setting("RECORD_APP_PREVIEW_BIND", "0.0.0.0") << setting("RECORD_APP_PREVIEW_PORT", "8080");
+           << setting("RECORD_APP_PREVIEW_BIND", "127.0.0.1") << setting("RECORD_APP_PREVIEW_PORT", "8080");
 }
 
 void RecorderController::stop()

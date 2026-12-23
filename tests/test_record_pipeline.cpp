@@ -138,7 +138,7 @@ public:
     {
         ::mkdir(dir_.c_str(), 0755);
         std::ofstream(dir_ + "/app.conf") << "DEVICE=/dev/fake\nWIDTH=320\nHEIGHT=240\nFPS=30\nPIXEL_FORMAT=NV12\nCODEC=h264\n"
-                                             "BITRATE=1000000\nGOP=30\nPREVIEW_ENABLE=0\nFRAME_COUNT=" << frame_count
+                                             "BITRATE=1000000\nGOP=30\nPREVIEW_PORT=0\nPREVIEW_ENABLE=" << (ai == Ai::Plates) << "\nFRAME_COUNT=" << frame_count
                                           << "\nOUTPUT_PATH=" << dir_ << "/raw.h264\nMP4_OUTPUT_PATH=" << dir_ << "/raw.mp4\n";
         std::fflush(stdout);
         pid_ = ::fork();
@@ -417,6 +417,10 @@ void testAiSlowsDown()
 void testPlates()
 {
     const App app("plates", 75, 0, Ai::Plates);
+    // 顺便检查给界面的预览地址：没有写 PREVIEW_BIND 时只监听本机
+    CHECK(waitUntil([&]() { return app.field("preview_status") == "ok"; }));
+    CHECK(app.field("preview_url").find("http://127.0.0.1:") == 0U);
+    CHECK(app.field("preview_url").find("/stream.mjpg") != std::string::npos);
     CHECK(app.stop(0) == 0);
     CHECK(app.field("last_record_result") == "completed" && videoFrames(app.segment()) == 75);
     const std::string results = readText(app.results());

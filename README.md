@@ -1,6 +1,6 @@
 # body_camera_rk3588
 
-基于 RK3588 的执法记录仪原型，运行嵌入式 Linux：从 MIPI 摄像头（OV13855）或 USB 摄像头采集视频，经 RGA 预处理和 MPP 硬件编码，与板载麦克风音频一起封装为 MP4，并提供实时预览、RTSP 推流和可选的 AI 检测旁路。
+基于 RK3588 的执法记录仪原型，运行嵌入式 Linux：从 MIPI 摄像头（OV13855）或 USB 摄像头采集视频，经 RGA 预处理和 MPP 硬件编码，与板载麦克风音频一起封装为 MP4，并提供本机屏幕上的 Qt 界面、RTSP 推流和可选的 AI 检测旁路。
 
 > 当前是第一版，**尚未在开发板上验证**。后续计划见 [TODO.md](TODO.md)。
 
@@ -21,12 +21,13 @@ flowchart LR
     MIC["ES8388 麦克风"] --> AAC["arecord + ffmpeg AAC"]
     AAC --> MP4
     AAC --> RTSP
-    PQ --> MJPEG["PreviewNode<br/>HTTP MJPEG"]
+    PQ --> MJPEG["PreviewNode<br/>HTTP MJPEG，只监听本机"]
     AQ --> AI["AiInferNode<br/>RKNN 目标检测或车牌识别"]
     AI --> JSONL["检测结果 JSONL"]
     AI --> PM["PlateMonitor<br/>车牌去重、比对名单"]
     PM --> REC["车牌记录 JSONL"] --> UP["plate_uploader.py<br/>独立进程，断网补传"]
-    MJPEG --> QT["Qt 前端"]
+    MJPEG --> QT["Qt 界面<br/>板子上的屏幕"]
+    PM --> QT
 ```
 
 采集和预处理在主线程串行执行；录像、预览、AI 各有一个工作线程和一条有界队列，预览或 AI 变慢时只丢自己的帧，出错或打不开时只关闭自己，录像继续。画面直接写到共用的内存，由各分支共用，不再各自复制。
@@ -45,10 +46,10 @@ flowchart LR
 | 分段录像，中断后仍可播放 | 默认 3 分钟一段，每秒写盘一次；在电脑上用真实 ffmpeg 和强制结束进程验证过，未验证真正断电，未上板 |
 | 循环覆盖和重点标记 | 空间不足时删除最旧的分段，标记为重点的不删；默认关闭，用 `RECORD_APP_LOOP_MIN_FREE_MB` 开启。单元测试通过，未上板 |
 | 预录 | 待机时在内存中保留最近几秒，开始录像时写在开头；默认不启用。用假摄像头和真实 ffmpeg 测试通过，未上板 |
-| HTTP MJPEG 预览 | 已实现，待上板验证；浏览器和 Qt 界面共用 |
+| 实时预览 | 已实现，待上板验证；通过本机的 HTTP MJPEG 传给 Qt 界面，默认只有板子自己能访问。没有网页，远程看实时画面用 RTSP |
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
 | 车牌识别 | 检测车牌、拉正后读出车牌号和颜色，支持双层车牌；逐帧输出到 JSONL。单元测试通过，用真实模型在电脑上核对过，未上板；模型要自己转换 |
-| 车牌记录和名单比对 | 多帧投票，一辆车一条记录，可以查到在哪个录像的第几秒；命中名单时自动标记重点、网页标红、Qt 界面显示红色提示、指示灯闪烁。用假的 NPU 和真实 ffmpeg 测试通过，未上板 |
+| 车牌记录和名单比对 | 多帧投票，一辆车一条记录，可以查到在哪个录像的第几秒；命中名单时自动标记重点、Qt 界面显示红色提示、指示灯闪烁。用假的 NPU 和真实 ffmpeg 测试通过，未上板 |
 | 车牌上传 | 独立进程，断网时留在本地，恢复后补传，后台按编号去重；自带测试后台。在电脑上测试过断网、后台卡住和强制结束，未上板。字段名参考 GA/T 1400，没有按标准编码，不能直接对接标准平台 |
 | 4K30 | 实验性，未验证，未开放 |
 | RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 RTSP 服务器 MediaMTX v1.23.0 验证过正常观看、服务器重启、卡住和密码错误，未上板，也没有在真实网络中验证 |
@@ -98,7 +99,7 @@ APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 10
 常用选项：
 
 ```bash
-# 录像同时开启网页预览，浏览器访问 http://<板子IP>:8080/（无鉴权，仅限可信网络）
+# 录像同时开启预览，供 Qt 界面显示画面；从界面开始录像时会自动开启
 RECORD_APP_PREVIEW_ENABLE=1 RECORD_APP_PREVIEW_WIDTH=640 RECORD_APP_PREVIEW_HEIGHT=360 \
   APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 60
 
@@ -118,6 +119,8 @@ RECORD_APP_LOOP_MIN_FREE_MB=2048 bash scripts/run_record_app_live_mux.sh base 60
 # 查看全部模式和环境变量
 bash scripts/run_record_app_live_mux.sh help
 ```
+
+预览默认只监听 `127.0.0.1`，只有板子自己能访问。调试时想在电脑上看画面，可以设置 `RECORD_APP_PREVIEW_BIND=0.0.0.0`（或修改配置文件中的 `PREVIEW_BIND`），再用播放器打开 `http://<板子IP>:8080/stream.mjpg`。**改成 `0.0.0.0` 后没有密码保护**，同一网络中的人都能看到画面，用完要改回来。
 
 后台启停使用 `scripts/record_app_control.sh start|stop|status`。录像默认分段保存为 `<名称>_part000.mp4`、`<名称>_part001.mp4`……。录像过程中执行 `record_app_control.sh mark`，会把当前分段和前一段标记为重点。录像结束后，旁边会生成 `<名称>.json`，记录实际帧率、编码和写盘耗时等信息；状态和日志分别在 `media/test_output/record_app_status.json` 和 `logs/record_app_control/`。
 
@@ -223,6 +226,7 @@ build/ai_offline_detect frames.nv12 1920 1080 result.jsonl plate_detect.rknn pla
 USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_MODEL=plate_detect.rknn RECORD_APP_AI_PLATE_MODEL=plate_rec.rknn \
   RECORD_APP_PLATE_WATCHLIST=watchlist.csv RECORD_APP_PREVIEW_ENABLE=1 bash scripts/record_app_control.sh start
+# 从 Qt 界面开始录像时，在启动界面的命令前面加上同样的环境变量
 
 # 查一个车牌在哪个录像的第几秒；--hits 只列出命中名单的
 python3 scripts/find_plate.py 京A12345
@@ -233,7 +237,7 @@ python3 scripts/plate_uploader.py --url http://<电脑IP>:18080/VIID/MotorVehicl
 curl -G http://<电脑IP>:18080/plates --data-urlencode plate=京A12345
 ```
 
-命中时，车出现过的分段（以及第一次命中时的前一段）会标记为重点，预览网页的列表标红，Qt 界面在预览画面上方显示车牌、原因和时间（留到录像结束，有新的命中就换成新的），录像灯和错误灯交替闪 5 秒。
+命中时，车出现过的分段（以及第一次命中时的前一段）会标记为重点，Qt 界面在预览画面上方显示车牌、原因和时间（留到录像结束，有新的命中就换成新的），录像灯和错误灯交替闪 5 秒。
 
 | 环境变量 | 默认值 | 含义 |
 |---|---|---|
@@ -263,7 +267,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_preprocess` | 格式转换、去行填充、缩放旋转、水印；RGA 失败时改用 CPU |
 | `test_frame_worker` | 共用画面的回收和同步；分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧、卡住时限时放弃 |
 | `test_ai_rate` | AI 检测频率：温度高、处理不过来、录像队列满时减慢，恢复时不来回变化 |
-| `test_preview` | JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止、车牌列表 |
+| `test_preview` | JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止；默认只有本机能访问，没有网页 |
 | `test_ai` | 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理 |
 | `test_plate` | 车牌解码、拉正和 Python 参考实现一致；没有车牌、多个、倾斜、双层、没认出字、识别失败 |
 | `test_plate_events` | 车牌投票和去重、读取名单、写记录、标记重点失败或卡住 |
@@ -295,6 +299,6 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 - 推流时，MediaMTX 默认按收到数据的时刻重新计时，观看端的音画误差在电脑上测到最大 116 ms；在服务器配置中设置 `useAbsoluteTimestamp: yes` 后不超过 10 ms，但推流开始约 5 秒后才有画面。
 - 推流地址中的用户名和密码会以明文出现在状态文件、日志和 ffmpeg 的命令行中。
 - 掉帧时画面会停住，直到下一帧到来。
-- HTTP 预览没有鉴权，默认监听所有网卡，能打开它的人也能看到车牌和名单中的原因，只能在可信网络中使用。车牌上传和测试后台同样没有鉴权。
+- 预览没有鉴权，默认只监听本机；手动改成 `0.0.0.0` 后，同一网络中的人都能看到画面。车牌上传和测试后台也没有鉴权，只能在可信网络中使用。
 
 设计说明见[总体架构设计](docs/architecture/总体架构设计.md)，改动过程见[重构日志](docs/dev_logs/20261222_项目瘦身与重构_开发日志.md)、[AI 检测重写日志](docs/dev_logs/20261222_AI检测重写_开发日志.md)和 [USB 摄像头支持日志](docs/dev_logs/20261222_USB摄像头MJPEG支持_开发日志.md)。

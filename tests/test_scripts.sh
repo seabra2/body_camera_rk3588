@@ -172,6 +172,7 @@ test_manual() {
   check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1280 ]]'
   check '[[ "$(grep ^BITRATE= "$ROOT/used.conf" | tail -n 1)" == BITRATE=8000000 ]]'
   check '[[ "$(grep ^PREVIEW_ENABLE= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_ENABLE=1 ]]'
+  check '[[ "$(grep ^PREVIEW_BIND= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_BIND=127.0.0.1 ]]'
   check '[[ "$(field RECORD_APP_STARTED_AT_MS "$ROOT/used_env.json")" =~ ^[0-9]{13}$ ]]'
 
   local pid
@@ -530,6 +531,8 @@ test_preview() {
   check 'wait_until "[[ -s \"$ROOT/used_env.json\" ]]" && [[ "$(field RECORD_APP_PREVIEW_ONLY "$ROOT/used_env.json")" == 1 ]]'
   check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1920 ]]'
   check '[[ "$(grep ^PREVIEW_PORT= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_PORT=8081 ]]'
+  check '[[ "$(grep ^PREVIEW_BIND= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_BIND=127.0.0.1 ]]'
+  check 'grep -q "url=http://127.0.0.1:8081/stream.mjpg" "$ROOT/output"'
   check '"$preview" start | grep -q "already running pid=$pid"'
   check '"$preview" stop && ! kill -0 "$pid" 2>/dev/null && "$preview" stop'
   check '"$preview" status | grep -q stopped'

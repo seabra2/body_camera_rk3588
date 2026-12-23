@@ -154,7 +154,7 @@ AiRateConfig makeAiRateConfig(std::uint32_t fps, bool plates_enabled)
 PreviewConfig makePreviewConfig(const DemoPipelineConfig &config)
 {
     PreviewConfig preview;
-    preview.server.bind = config.preview_bind[0] ? config.preview_bind : "0.0.0.0";
+    preview.server.bind = config.preview_bind[0] ? config.preview_bind : "127.0.0.1";
     preview.server.port = config.preview_port;
     preview.width = config.preview_width;
     preview.height = config.preview_height;
@@ -409,9 +409,7 @@ bool RecordApp::openAi()
             return false;
         }
         if (plates_enabled_) {
-            if (plates_.process(frame.time_us, result.detections, output_.recordStartUs(), output_.syncStats().files)) {
-                preview_.setPlates(plates_.recentJson());
-            }
+            plates_.process(frame.time_us, result.detections, output_.recordStartUs(), output_.syncStats().files);
         }
         profiler_.recordStage("ai", start_ms, StageProfiler::nowMs());
         return true;

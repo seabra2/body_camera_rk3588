@@ -39,4 +39,4 @@ cmake --build build --parallel 4 --target fake_producer record_app
 | `RGA_CROP_ENABLE`、`RGA_CROP_X/Y/W/H` | 裁剪，再缩放到输出尺寸；数值必须是偶数 |
 | `RGA_ROTATE` | 顺时针旋转 90、180、270 度，不能和裁剪、缩放同时使用 |
 | `OSD_ENABLE` | 叠加时间、设备编号等水印 |
-| `PREVIEW_ENABLE`、`PREVIEW_PORT` | HTTP MJPEG 预览 |
+| `PREVIEW_ENABLE`、`PREVIEW_PORT` | HTTP MJPEG 预览，地址是 `http://127.0.0.1:<端口>/stream.mjpg`，默认只有本机能访问 |

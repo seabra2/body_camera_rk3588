@@ -422,7 +422,7 @@ public:
             "record_profile":"720p30","actual_capture_width":1280,"actual_capture_height":720,"actual_capture_fps":29.97})");
         after("stop", R"({"state":"stopped","startup_state":"stopped","last_record_result":"stopped","segment_count":3,"last_record_path":"/x/a.mp4","last_record_size_bytes":1048576})");
         after("standby", R"({"state":"standby","startup_state":"capturing","last_record_result":"none","audio_status":"ok",
-            "preview_url":"http://0.0.0.0:18080/stream.mjpg","record_profile":"1080p30"})");
+            "preview_url":"http://127.0.0.1:18080/stream.mjpg","record_profile":"1080p30"})");
         config.root = dir_.path();
         config.status_path = path("status.json");
         config.usb_links_dir = path("by-id");
@@ -478,9 +478,10 @@ void testRecordFlow()
     const QStringList env = readText(project.path("start_env")).split('\n');
     CHECK(env.contains("RECORD_APP_RECORD_MODE=manual") && env.contains("RECORD_APP_RECORD_PROFILE=720p30"));
     CHECK(env.contains("RECORD_APP_VIDEO_WIDTH=1280") && env.contains("RECORD_APP_PREVIEW_PORT=8080"));
+    CHECK(env.contains("RECORD_APP_PREVIEW_BIND=127.0.0.1"));
     CHECK(env.contains("RECORD_APP_STATUS_PATH=" + project.config.status_path));
     CHECK(env.filter("RECORD_APP_LIVE_MUX_OUTPUT=" + project.path("media/test_output/record_app_gui_manual_")).size() == 1);
-    CHECK(controller.previewUrl() == QUrl("http://127.0.0.1:18080/stream.mjpg"));
+    CHECK(controller.previewUrl() == QUrl("http://127.0.0.1:18080/stream.mjpg"));  // 状态文件里是 0.0.0.0
 
     // 标记重点不改变录像状态；失败时说明原因，录像照常
     project.clearCalls();

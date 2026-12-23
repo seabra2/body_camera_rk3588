@@ -36,7 +36,7 @@ env（没有设置的项使用 config/ 中对应的配置）:
   RECORD_APP_LOOP_MIN_FREE_MB=2048            剩余空间少于这么多 MB 时，删除同一目录中最旧的分段；默认 0，不删除
   RECORD_APP_CAPTURE_DEVICE=/dev/video11
   RECORD_APP_VIDEO_WIDTH、_HEIGHT、_FPS、_BITRATE_KBPS、_GOP、_PIXFMT
-  RECORD_APP_PREVIEW_ENABLE=1                 网页预览，另有 _BIND、_PORT、_WIDTH、_HEIGHT、_FPS
+  RECORD_APP_PREVIEW_ENABLE=1                 给界面用的 MJPEG 预览，默认只有本机能访问。另有 _BIND、_PORT、_WIDTH、_HEIGHT、_FPS
   RECORD_APP_RTSP_URL=rtsp://host:8554/live   同时推流
   RECORD_APP_DISABLE_AUDIO=1                  不录声音
   RECORD_APP_PLATE_WATCHLIST=<文件.csv>       识别车牌时比对的名单，每行“车牌号,原因”。启用方法见 README

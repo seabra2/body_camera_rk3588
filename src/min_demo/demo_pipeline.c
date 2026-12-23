@@ -27,7 +27,7 @@ static const DemoPipelineConfig default_config = {
     .keep_raw_h264 = 1,
     .mp4_mux_tool = "ffmpeg",
 
-    .preview_bind = "0.0.0.0",
+    .preview_bind = "127.0.0.1",
     .preview_port = 8080,
     .preview_jpeg_quality = 80,
     .preview_fps = 10,

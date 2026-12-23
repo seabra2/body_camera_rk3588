@@ -262,7 +262,7 @@ public:
     {
         for (int i = 0; i < frames; ++i) {
             now_us_ += 166000;
-            records += monitor.process(now_us_, detections, kStartUs, segments);
+            monitor.process(now_us_, detections, kStartUs, segments);
         }
     }
 
@@ -281,7 +281,6 @@ public:
 
     static constexpr std::int64_t kStartUs = 7000000;  // 录像从这个时刻开始
     nodes::PlateMonitor monitor;
-    int records = 0;  // process 报告了几次新记录
 
 private:
     std::int64_t now_us_ = kStartUs + 2000000;
@@ -290,7 +289,7 @@ private:
 void testRecords()
 {
     Recording recording;
-    CHECK(recording.monitor.lastHit().id.empty() && recording.monitor.recentJson() == "[]");
+    CHECK(recording.monitor.lastHit().id.empty());
     recording.see({plate("沪B66666", 0.9F, "黄色")}, 1);
     CHECK(recording.monitor.lastHit().id.empty() && recording.marks(0, 1));  // 不在名单中，不标记
     recording.see({plate("京A12345"), plate("沪B66666")}, 1);
@@ -310,19 +309,6 @@ void testRecords()
     CHECK(first.find(hit.id) == std::string::npos && hit.plate == "京A12345" && hit.reason == "模拟：套牌" && !hit.time.empty());
     const nodes::PlateMonitor::Stats &stats = recording.monitor.stats();
     CHECK(stats.vehicles == 2U && stats.hits == 1U && stats.marks == 1U && stats.readings == 15U);
-    CHECK(recording.records == 2);
-
-    // 网页上的列表：新的在前，只留最近 20 条
-    std::string recent = recording.monitor.recentJson();
-    CHECK(recent.find("\"plate\":\"京A12345\",\"color\":\"蓝色\",\"hit\":true,\"reason\":\"模拟：套牌\"},{") != std::string::npos);
-    CHECK(recent.find("京A12345") < recent.find("沪B66666") && recent.front() == '[' && recent.back() == ']');
-    for (int i = 10; i < 32; ++i) {
-        const std::string digits = std::to_string(i);
-        recording.see({plate("粤C" + digits + digits + "0")}, 1);
-    }
-    recent = recording.monitor.recentJson();
-    CHECK(count(recent, "\"plate\"") == 20 && recent.find("粤C31310") < recent.find("粤C12120"));
-    CHECK(count(recent, "粤C11110") == 0);
 }
 
 void testMarkSegments()

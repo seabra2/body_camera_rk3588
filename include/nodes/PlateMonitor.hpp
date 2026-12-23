@@ -8,7 +8,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <deque>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -49,16 +48,14 @@ public:
     void beginRecording(const std::string &mp4_path);
 
     // 由 AI 线程对每一帧调用。time_us 是采集时刻，record_start_us 是录像开头的采集时刻，
-    // segments 是录像现在有几个分段，0 表示文件还没有出现。返回 true 表示有新的记录
-    bool process(std::int64_t time_us, const std::vector<AiDetection> &detections, std::int64_t record_start_us,
+    // segments 是录像现在有几个分段，0 表示文件还没有出现
+    void process(std::int64_t time_us, const std::vector<AiDetection> &detections, std::int64_t record_start_us,
                  unsigned segments);
     // AI 线程结束、录像文件保存完之后调用：等没做完的标记
     void finish(unsigned segments, int timeout_ms = 5000);
 
     // 可以在其他线程中调用
     Hit lastHit() const;
-    // 最近的 20 条记录，新的在前，JSON 数组，供预览网页显示
-    std::string recentJson() const;
     const Stats &stats() const { return stats_; }  // 在 finish 之后使用
 
 private:
@@ -87,7 +84,6 @@ private:
 
     mutable std::mutex mutex_;
     Hit last_hit_;
-    std::deque<std::string> recent_;
 };
 
 }  // namespace nodes
