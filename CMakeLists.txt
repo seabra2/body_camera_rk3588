@@ -126,7 +126,9 @@ add_library(output STATIC
   src/nodes/TsWriter.cpp)
 target_link_libraries(output PUBLIC node_common media_base Threads::Threads)
 
-add_library(storage STATIC src/nodes/StorageCleaner.cpp)
+add_library(storage STATIC
+  src/nodes/ClockCheck.cpp
+  src/nodes/StorageCleaner.cpp)
 target_link_libraries(storage PUBLIC Threads::Threads)
 
 add_library(frame_worker STATIC

@@ -457,8 +457,14 @@ void MainWindow::refreshView()
     temperature_->setText(status.temperature_c > 0.0 ? QStringLiteral("%1 ℃").arg(status.temperature_c, 0, 'f', 1)
                                                      : QStringLiteral("未知"));
 
-    const QString warning = recording && !status.fps_warning.isEmpty() ? QStringLiteral("帧率异常：%1").arg(status.fps_warning) : QString();
-    const QString message = controller_.message().isEmpty() ? warning : controller_.message();
+    QStringList warnings;
+    if (recording && !status.time_warning.isEmpty()) {
+        warnings << QStringLiteral("系统时间不对，水印和车牌的时间会出错");  // 位置小，详细说明在日志里
+    }
+    if (recording && !status.fps_warning.isEmpty()) {
+        warnings << QStringLiteral("帧率异常：%1").arg(status.fps_warning);
+    }
+    const QString message = controller_.message().isEmpty() ? warnings.join(QStringLiteral("；")) : controller_.message();
     message_->setText(message);
     message_->setToolTip(message);
     message_->setVisible(!message.isEmpty());

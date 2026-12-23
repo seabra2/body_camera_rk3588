@@ -98,6 +98,7 @@ std::string RuntimeStatus::toJson() const
         .add("actual_capture_fps", actual_capture_fps)
         .add("actual_pixfmt", actual_pixfmt)
         .add("fps_mismatch_warning", fps_mismatch_warning)
+        .add("time_warning", time_warning)
         .add("audio_enabled", audio_enabled)
         .add("container", container);
     json.add("encoder_input_frames", encoder_input_frames)

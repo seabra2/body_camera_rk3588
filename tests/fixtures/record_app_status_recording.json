@@ -24,6 +24,7 @@
   "actual_capture_height": 1080,
   "actual_capture_fps": 29.97,
   "fps_mismatch_warning": "",
+  "time_warning": "",
   "last_record_result": "running",
   "last_record_path": null,
   "last_record_size_bytes": 0,
