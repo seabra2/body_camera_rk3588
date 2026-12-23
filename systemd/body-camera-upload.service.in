@@ -1,0 +1,21 @@
+# 由 scripts/install_autostart.sh 填入项目路径后安装
+# 和按键程序、录像没有依赖关系：它停止、崩溃或连不上后台，都不影响录像
+[Unit]
+Description=执法记录仪车牌上传
+RequiresMountsFor="@ROOT@"
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=@ROOT@
+EnvironmentFile=-/etc/default/body-camera
+ExecStart=/usr/bin/python3 "@ROOT@/scripts/plate_uploader.py"
+# 没有填后台地址时程序正常退出，不会重启；断网由程序自己重试
+Restart=on-failure
+RestartSec=10
+# 地址或参数写错时返回 2，重启也没有用
+RestartPreventExitStatus=2
+# 把 CPU 让给录像
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

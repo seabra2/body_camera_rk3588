@@ -26,6 +26,7 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utime.h>
 #include <vector>
 
 extern "C" {
@@ -272,7 +273,31 @@ void testNormalRecording()
     CHECK(app.stop(0) == 0);
     CHECK(app.field("state") == "stopped" && app.field("last_record_result") == "completed");
     CHECK(app.field("preroll_ms") == "0" && app.field("segment_count") == "1" && app.field("audio_status") == "ok");
+    CHECK(app.field("time_warning").empty());
     CHECK(videoFrames(app.segment()) == 75 && decodeErrors(app.segment()).empty());
+}
+
+// 系统时间早于已有的录像：提示，录像不受影响。从待机开始时也一样
+void testWrongClock()
+{
+    const auto addRecording = [](const std::string &folder, std::time_t modified) {
+        const struct utimbuf times = {modified, modified};
+        std::ofstream(folder + "/old_part000.mp4") << "x";
+        return ::utime((folder + "/old_part000.mp4").c_str(), &times) == 0;
+    };
+    ::mkdir((g_dir + "/clock").c_str(), 0755);
+    CHECK(addRecording(g_dir + "/clock", std::time(nullptr) + 3600));
+    const App direct("clock", 45, 0);
+    const App standby("clock_standby", 0, 1);
+    CHECK(waitUntil([&]() { return standby.field("startup_state") == "capturing"; }));
+    CHECK(addRecording(g_dir + "/clock_standby", std::time(nullptr) + 3600) && standby.field("time_warning").empty());
+    standby.requestStart(standby.mp4());
+    CHECK(waitUntil([&]() { return standby.field("time_warning").find("早于已有录像") != std::string::npos; }));
+    CHECK(standby.field("state") == "running" && standby.stop() == 0);
+    CHECK(direct.stop(0) == 0 && direct.field("last_record_result") == "completed");
+    CHECK(direct.field("time_warning").find("早于已有录像") != std::string::npos);
+    CHECK(readText(direct.file("log")).find("system time looks wrong") != std::string::npos);
+    CHECK(videoFrames(direct.segment()) == 45 && decodeErrors(direct.segment()).empty());
 }
 
 // 磁盘慢时，保存要花较长时间，不能算进录像时长
@@ -692,7 +717,7 @@ int main()
     }
 
     std::fflush(stdout);
-    for (const auto test : {testNormalRecording, testDirectEncode, testVideoRange, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs, testAiSlowsDown,
+    for (const auto test : {testNormalRecording, testWrongClock, testDirectEncode, testVideoRange, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs, testAiSlowsDown,
                             testPlates, testPlateReaderFails, testPassingCar, testPassingCarAfterPreroll}) {
         const pid_t pid = ::fork();
         if (pid == 0) {

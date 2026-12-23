@@ -54,6 +54,7 @@ struct RuntimeStatus {
     double actual_capture_fps = 0.0;
     std::string actual_pixfmt = "unknown";
     std::string fps_mismatch_warning;
+    std::string time_warning;  // 开始录像时系统时间明显不对，见 ClockCheck；空表示没有发现问题
 
     bool audio_enabled = false;
     std::string container = "h264";

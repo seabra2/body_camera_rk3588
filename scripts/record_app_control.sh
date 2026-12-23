@@ -10,6 +10,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SELF="$ROOT_DIR/scripts/record_app_control.sh"
+
+# shellcheck source=scripts/settings.sh
+source "$ROOT_DIR/scripts/settings.sh"
+case "${1:-status}" in
+  start | standby) load_settings "${2:-base}" ;;
+  supervise) ;; # 继承了 start 的环境变量
+  *) load_settings ;;
+esac
+
 CONTROL_DIR="${RECORD_APP_CONTROL_DIR:-$ROOT_DIR/logs/record_app_control}"
 PID_FILE="$CONTROL_DIR/record_app.pid"
 STOP_FILE="$CONTROL_DIR/record_app.stop_requested"  # 存在表示用户要求停止，而不是录满时长
@@ -28,8 +37,8 @@ export RECORD_APP_STATUS_PATH="${RECORD_APP_STATUS_PATH:-$ROOT_DIR/media/test_ou
 
 usage() {
   cat >&2 <<EOF_USAGE
-usage: $0 start [base|osd|rga720|rga720-osd|usb] [seconds]
-       $0 standby [base|osd|rga720|rga720-osd|usb]
+usage: $0 start [base|rga720|usb] [seconds]
+       $0 standby [base|rga720|usb]
                     待机：摄像头和编码器一直工作，在内存中保留最近几秒。之后用相同的模式 start，
                     录像开头会带上这几秒。这样开始的录像总是录到 stop 为止
        $0 stop      停止录像或待机
@@ -44,6 +53,9 @@ env:
   RECORD_APP_STATUS_PATH=$RECORD_APP_STATUS_PATH
   RECORD_APP_CONTROL_DIR=$CONTROL_DIR
   RECORD_APP_STOP_TIMEOUT_SEC=$STOP_TIMEOUT_SEC   超过这么久没停下来就再发一次 SIGTERM
+  RECORD_APP_SETTINGS_FILE=/etc/default/body-camera   设置文件，可以写这里的所有环境变量；已有的环境变量优先
+  RECORD_APP_PREVIEW_ENABLE=0              关闭预览。默认打开，640x360、10 帧/秒，只监听本机
+  RECORD_APP_LOOP_MIN_FREE_MB=2048         剩余空间少于这么多 MB 时，删除录像目录中最旧的、没有标重点的分段。0 表示不删除
   其余与 run_record_app_live_mux.sh 相同
 EOF_USAGE
 }
@@ -155,8 +167,25 @@ begin_from_standby() {
   return 1
 }
 
+# 没有指定的项使用产品的默认值，与直接运行 run_record_app_live_mux.sh 不同
+set_defaults() {
+  # 默认开预览，界面才能看到按键开始的录像。预览没有密码，所以只监听本机
+  export RECORD_APP_PREVIEW_ENABLE="${RECORD_APP_PREVIEW_ENABLE:-1}" RECORD_APP_PREVIEW_BIND="${RECORD_APP_PREVIEW_BIND:-127.0.0.1}"
+  export RECORD_APP_PREVIEW_FPS="${RECORD_APP_PREVIEW_FPS:-10}"
+  if [[ -z "${RECORD_APP_PREVIEW_WIDTH:-}${RECORD_APP_PREVIEW_HEIGHT:-}" ]]; then
+    export RECORD_APP_PREVIEW_WIDTH=640 RECORD_APP_PREVIEW_HEIGHT=360
+  fi
+  # 写满后录像会停，所以默认循环覆盖
+  export RECORD_APP_LOOP_MIN_FREE_MB="${RECORD_APP_LOOP_MIN_FREE_MB:-2048}"
+  if [[ ! "$RECORD_APP_LOOP_MIN_FREE_MB" =~ ^[0-9]{1,9}$ ]]; then
+    echo "record_app_control: RECORD_APP_LOOP_MIN_FREE_MB must be a number, using 2048: $RECORD_APP_LOOP_MIN_FREE_MB" >&2
+    RECORD_APP_LOOP_MIN_FREE_MB=2048
+  fi
+}
+
 # 启动录像或待机之前：处理上一次没有收尾的录像，清掉旧的标记
 prepare() {
+  set_defaults
   mkdir -p "$CONTROL_DIR" "$(dirname "$RECORD_APP_STATUS_PATH")"
   if [[ -f "$RECORD_APP_ACTIVE_FILE" ]]; then
     echo "record_app_control: recovering interrupted recording $(cat "$RECORD_APP_ACTIVE_FILE")"

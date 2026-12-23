@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# 编译并运行 record_app，录制一个有声 MP4。在前台运行，按 Ctrl+C 停止并保存。
+# 运行 record_app，录制一个有声 MP4。在前台运行，按 Ctrl+C 停止并保存。要先用 scripts/build.sh 编译。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/settings.sh
+source "$ROOT_DIR/scripts/settings.sh"
 MODE="${1:-base}"
 DURATION="${2:-10}"
 RECORD_MODE="${RECORD_APP_RECORD_MODE:-duration}"
 export RECORD_APP_SEGMENT_SEC="${RECORD_APP_SEGMENT_SEC:-180}"
-VENDORED_LIB_DIR="$ROOT_DIR/build/mpp-vendored/mpp"
 
 say() {
   echo "run_record_app_live_mux: $*"
@@ -20,12 +21,10 @@ fail() {
 
 usage() {
   cat >&2 <<EOF_USAGE
-usage: $0 [base|osd|rga720|rga720-osd|usb] [seconds]
+usage: $0 [base|rga720|usb] [seconds]
 
   base        1080p30
-  osd         加水印
   rga720      缩放到 720p
-  rga720-osd  缩放到 720p 并加水印
   usb         USB 摄像头 720p30，用 RECORD_APP_CAPTURE_DEVICE 指定设备
 
 env（没有设置的项使用 config/ 中对应的配置）:
@@ -33,25 +32,24 @@ env（没有设置的项使用 config/ 中对应的配置）:
   RECORD_APP_LIVE_MUX_OUTPUT=<文件.mp4>       分段时实际生成 文件_part000.mp4、文件_part001.mp4……
   RECORD_APP_SEGMENT_SEC=180                  每段的秒数，0 表示不分段
   RECORD_APP_SYNC_MS=1000                     每隔多少毫秒把录像写到磁盘，0 表示交给系统决定
-  RECORD_APP_LOOP_MIN_FREE_MB=2048            剩余空间少于这么多 MB 时，删除同一目录中最旧的分段；默认 0，不删除
+  RECORD_APP_LOOP_MIN_FREE_MB=2048            剩余空间少于这么多 MB 时，删除同一目录中最旧的分段；直接运行时默认 0，不删除
   RECORD_APP_CAPTURE_DEVICE=/dev/video11
   RECORD_APP_VIDEO_WIDTH、_HEIGHT、_FPS、_BITRATE_KBPS、_GOP、_PIXFMT
   RECORD_APP_PREVIEW_ENABLE=1                 给界面用的 MJPEG 预览，默认只有本机能访问。另有 _BIND、_PORT、_WIDTH、_HEIGHT、_FPS
   RECORD_APP_RTSP_URL=rtsp://host:8554/live   同时推流
+  RECORD_APP_OSD_ENABLE=0                     不加水印。默认在左上角显示时间和设备编号
+  RECORD_APP_DEVICE_ID=CAM-001                设备编号，水印和车牌上传都用它。水印只能显示字母、数字和 - _ . : /，最多 32 个字符
   RECORD_APP_DISABLE_AUDIO=1                  不录声音
   RECORD_APP_PLATE_WATCHLIST=<文件.csv>       识别车牌时比对的名单，每行“车牌号,原因”。启用方法见 README
   AUDIO_DEVICE=plughw:CARD=rockchipes8388,DEV=0
   AUDIO_OFFSET_MS=0                           声音比画面早时用正数推后，晚时用负数提前，-2000 到 2000
-  APPLY_REAL_CAMERA_IQ=0                      不修改系统的摄像头参数
   VERIFY=0                                    不校验录好的文件
 EOF_USAGE
 }
 
 case "$MODE" in
   base) config="real_camera_video_camera0.conf" ;;
-  osd) config="real_camera_video_camera0_osd.conf" ;;
   rga720) config="real_camera_video_camera0_rga_720p.conf" ;;
-  rga720-osd) config="real_camera_video_camera0_rga_720p_osd.conf" ;;
   usb) config="usb_camera_720p.conf" ;;
   *)
     usage
@@ -101,6 +99,7 @@ override PREVIEW_PORT "${RECORD_APP_PREVIEW_PORT:-}"
 override PREVIEW_WIDTH "${RECORD_APP_PREVIEW_WIDTH:-}"
 override PREVIEW_HEIGHT "${RECORD_APP_PREVIEW_HEIGHT:-}"
 override PREVIEW_FPS "${RECORD_APP_PREVIEW_FPS:-}"
+osd_config >>"$runtime_config"
 if [[ "$RECORD_MODE" == manual ]]; then
   override FRAME_COUNT 0
 else
@@ -146,7 +145,9 @@ check_files() {
   done
 }
 
-# ---------- 检查设备、编译 ----------
+# ---------- 检查程序和设备 ----------
+
+[[ -x "$ROOT_DIR/build/record_app" ]] || fail "build/record_app not found, build it first: bash scripts/build.sh record_app"
 
 device="$(config_value DEVICE)"
 if [[ ! -e "$device" ]]; then
@@ -154,39 +155,7 @@ if [[ ! -e "$device" ]]; then
   fail "capture device not found: $device"
 fi
 
-# 只有经过 ISP 的 MIPI 摄像头才需要设置，USB 摄像头自己处理画面
-if [[ "$MODE" != usb && "${APPLY_REAL_CAMERA_IQ:-1}" == 1 ]]; then
-  MAX_EXPOSURE_SEC="${MAX_EXPOSURE_SEC:-0.025}" "$ROOT_DIR/scripts/apply_ov13855_1080p30_3a_iq.sh"
-fi
-
-if ! compgen -G "$VENDORED_LIB_DIR/librockchip_mpp.so*" >/dev/null; then
-  bash "$ROOT_DIR/scripts/build_mpp.sh"
-fi
-export LD_LIBRARY_PATH="$VENDORED_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
-# 重新配置要花时间，会推迟录像开始，所以只在需要时做；源码有改动时 cmake --build 会自己处理。
-cache="$ROOT_DIR/build/CMakeCache.txt"
-cmake_options=()
-reconfigure=0
-grep -qsF "MPP_LIBRARY:INTERNAL=$VENDORED_LIB_DIR/" "$cache" || reconfigure=1
-# 要求某个选项为指定的值。不需要 RGA 或 AI 时不关闭它们，免得来回切换时反复编译
-require_option() {
-  cmake_options+=("-D$1=$3")
-  grep -qsxF "$1:$2=$3" "$cache" || reconfigure=1
-}
-if [[ "$MODE" == rga720* ]]; then
-  require_option USE_RGA BOOL ON
-fi
-if [[ "${USE_RKNN_DETECTOR:-0}" == 1 ]]; then
-  require_option USE_RKNN_DETECTOR BOOL ON
-fi
-if [[ -n "${RKNN_RT_LIB:-}" ]]; then
-  require_option RKNN_RT_LIB FILEPATH "$RKNN_RT_LIB"
-fi
-if ((reconfigure)); then
-  cmake -S "$ROOT_DIR" -B "$ROOT_DIR/build" "${cmake_options[@]}"
-fi
-cmake --build "$ROOT_DIR/build" --target record_app --parallel 4
+export LD_LIBRARY_PATH="$ROOT_DIR/build/mpp-vendored/mpp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 # ---------- 录像 ----------
 

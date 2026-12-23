@@ -42,9 +42,10 @@ flowchart LR
 |---|---|
 | 1080p30 / 720p30 录像 | 已实现，待上板验证；产品配置中仅开放这两档 |
 | USB 摄像头（MJPEG）720p30 | 代码已接入，只在电脑上用模拟摄像头验证过，未用真实摄像头和开发板验证；可以在界面中选择 |
+| 时间水印 | 默认显示时间和设备编号，录像、预览和推流都有。单元测试通过，未上板 |
 | 有声 MP4 | 已实现，按采集时间封装，掉帧或丢失声音后仍然对齐；在电脑上用假麦克风和真实 ffmpeg 验证过，未上板。麦克风和摄像头自身的延迟未测量，可用 `AUDIO_OFFSET_MS` 修正 |
 | 分段录像，中断后仍可播放 | 默认 3 分钟一段，每秒写盘一次；在电脑上用真实 ffmpeg 和强制结束进程验证过，未验证真正断电，未上板 |
-| 循环覆盖和重点标记 | 空间不足时删除最旧的分段，标记为重点的不删；默认关闭，用 `RECORD_APP_LOOP_MIN_FREE_MB` 开启。单元测试通过，未上板 |
+| 循环覆盖和重点标记 | 空间不足时删除最旧的分段，标记为重点的不删；按键、Qt 界面和 `record_app_control.sh` 开始的录像默认打开。单元测试通过，未上板 |
 | 预录 | 待机时在内存中保留最近几秒，开始录像时写在开头；默认不启用。用假摄像头和真实 ffmpeg 测试通过，未上板 |
 | 实时预览 | 已实现，待上板验证；通过本机的 HTTP MJPEG 传给 Qt 界面，默认只有板子自己能访问。没有网页，远程看实时画面用 RTSP |
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
@@ -55,7 +56,7 @@ flowchart LR
 | RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 RTSP 服务器 MediaMTX v1.23.0 验证过正常观看、服务器重启、卡住和密码错误，未上板，也没有在真实网络中验证 |
 | 实体按键和指示灯 | 驱动和应用已写完，编译和单元测试已通过，未上板 |
 | 录像中断后接着录 | 录像程序中途出错退出时，保存已录到的部分，自动录到新文件；连续失败几次后停下并报错。用假的录像程序测试通过，未上板 |
-| 开机自启 | 开机后启动按键程序，不自动录像；关机前停止并保存录像。在虚拟机上用真实的 systemd 和假的录像程序验证过，未上板 |
+| 开机自启 | 开机后启动按键程序，不自动录像；关机前停止并保存录像；填了后台地址时自动上传车牌。按键和保存录像的服务在虚拟机上用真实的 systemd 和假的录像程序验证过，未上板 |
 | 60 fps | 未验证，未开放；取决于传感器驱动是否提供该模式 |
 
 ## 目录
@@ -77,15 +78,18 @@ flowchart LR
 
 ## 快速开始
 
-在开发板上运行，需要 `git`、`gcc`/`g++`、`make`、`cmake`（3.16 或更新）、`pkg-config`、`libjpeg` 开发包、`ffmpeg` 和 `alsa-utils`；使用 `rga720*` 模式还需要 `librga`。
+在开发板上运行，需要 `git`、`gcc`/`g++`、`make`、`cmake`（3.16 或更新）、`pkg-config`、`libjpeg` 开发包、`ffmpeg` 和 `alsa-utils`；使用 `rga720` 模式还需要 `librga`。
 
 ```bash
 # 1. 检查摄像头、声卡等硬件；默认节点和声卡名不一定适合你的板子，不一致时用
 #    RECORD_APP_CAPTURE_DEVICE 和 AUDIO_DEVICE 指定
 bash scripts/check_record_app_hardware.sh
 
-# 2. 录制 10 秒 1080p30 有声 MP4，首次运行会联网下载并编译 MPP
-APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 10
+# 2. 编译，第一次会联网下载 MPP；改过代码后要重新运行
+bash scripts/build.sh record_app
+
+# 3. 录制 10 秒 1080p30 有声 MP4。录像脚本只运行编好的程序，不会编译
+bash scripts/run_record_app_live_mux.sh base 10
 ```
 
 板子不能联网时，先在别的电脑上下载 `scripts/build_mpp.sh` 中指定版本的 MPP 源码，拷到板子后用 `MPP_SOURCE_DIR=<源码目录>` 指定。
@@ -94,18 +98,18 @@ APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 10
 
 找不到麦克风时仍然录像，只是没有声音。
 
-`APPLY_REAL_CAMERA_IQ` 默认为 `1`，会修改 `/etc/iqfiles/` 中的摄像头参数并重启 3A 服务，需要 root 权限；它用于避免暗光下自动曝光把帧率拉低。
+使用 OV13855 时，暗光下自动曝光可能把帧率拉低。用 root 运行一次 `scripts/apply_ov13855_1080p30_3a_iq.sh` 可以避免：它修改 `/etc/iqfiles/` 中的参数（先备份）并重启 3A 服务，之后一直有效；安装开机自启时会自动设置。录像时不会修改系统的参数。
 
 常用选项：
 
 ```bash
 # 录像同时开启预览，供 Qt 界面显示画面；从界面开始录像时会自动开启
 RECORD_APP_PREVIEW_ENABLE=1 RECORD_APP_PREVIEW_WIDTH=640 RECORD_APP_PREVIEW_HEIGHT=360 \
-  APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 60
+  bash scripts/run_record_app_live_mux.sh base 60
 
 # 同时推流；record_app 只负责推送，需要先运行一个 RTSP 服务器
 RECORD_APP_RTSP_URL=rtsp://<服务器>:8554/live \
-  APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 60
+  bash scripts/run_record_app_live_mux.sh base 60
 
 # 使用 USB 摄像头录 720p30；先用 v4l2-ctl --list-devices 查看设备节点
 RECORD_APP_CAPTURE_DEVICE=/dev/video<编号> bash scripts/run_record_app_live_mux.sh usb 10
@@ -113,7 +117,7 @@ RECORD_APP_CAPTURE_DEVICE=/dev/video<编号> bash scripts/run_record_app_live_mu
 # 每段 60 秒；默认 180 秒，设为 0 表示不分段
 RECORD_APP_SEGMENT_SEC=60 bash scripts/run_record_app_live_mux.sh base 150
 
-# 剩余空间不足 2 GB 时，自动删除 media/test_output/ 中最旧的分段（默认不删除）
+# 剩余空间不足 2 GB 时，自动删除 media/test_output/ 中最旧的分段（直接运行这个脚本时默认不删除）
 RECORD_APP_LOOP_MIN_FREE_MB=2048 bash scripts/run_record_app_live_mux.sh base 60
 
 # 查看全部模式和环境变量
@@ -123,6 +127,14 @@ bash scripts/run_record_app_live_mux.sh help
 预览默认只监听 `127.0.0.1`，只有板子自己能访问。调试时想在电脑上看画面，可以设置 `RECORD_APP_PREVIEW_BIND=0.0.0.0`（或修改配置文件中的 `PREVIEW_BIND`），再用播放器打开 `http://<板子IP>:8080/stream.mjpg`。**改成 `0.0.0.0` 后没有密码保护**，同一网络中的人都能看到画面，用完要改回来。
 
 后台启停使用 `scripts/record_app_control.sh start|stop|status`。录像默认分段保存为 `<名称>_part000.mp4`、`<名称>_part001.mp4`……。录像过程中执行 `record_app_control.sh mark`，会把当前分段和前一段标记为重点。录像结束后，旁边会生成 `<名称>.json`，记录实际帧率、编码和写盘耗时等信息；状态和日志分别在 `media/test_output/record_app_status.json` 和 `logs/record_app_control/`。
+
+录像默认在左上角加水印，显示时间和设备编号，用 `RECORD_APP_OSD_ENABLE=0` 关闭。编号用 `RECORD_APP_DEVICE_ID` 设置，默认 `CAM-001`，车牌上传也用它。水印只能显示字母、数字、空格和 `- _ . : /`，其他字符显示成下划线，最多 32 个字符；上传的编号不变。
+
+按键、Qt 界面和命令行都通过 `record_app_control.sh` 录像，使用同一个设置文件 `/etc/default/body-camera`，安装开机自启时会生成，里面有车牌识别和名单的示例。每行写一项“环境变量=值”；已有的环境变量优先，所以界面选择的分辨率和摄像头仍然有效。没有这个文件或某一行写错时，提示后按默认值录像。
+
+这样开始的录像默认打开预览（640×360、10 帧/秒），供 Qt 界面显示，用 `RECORD_APP_PREVIEW_ENABLE=0` 关闭。监听地址见上面的说明。
+
+**这样开始的录像默认会删除旧录像**：剩余空间不足 2048 MB 时，从录像目录（默认 `media/test_output/`）里最旧的、没有标重点的分段开始删，否则写满后录像会停止。用 `RECORD_APP_LOOP_MIN_FREE_MB` 修改，设为 0 则不删除。
 
 需要预录时，先待机再开始。待机期间摄像头和编码器一直工作，不写文件；`start` 之后，录像开头会带上之前的几秒：
 
@@ -136,7 +148,7 @@ bash scripts/record_app_control.sh stop                                     # �
 
 录到 `stop` 为止的录像（`RECORD_APP_RECORD_MODE=manual`，按键和界面都用这种方式）中途出错退出时，会自动接着录到 `<名称>_r1`、`<名称>_r2`……。连续失败时等待时间逐次加倍，默认重试 5 次后停下并报错，用 `RECORD_APP_RESTART_MAX` 修改，设为 0 则不重试。中断期间的画面会丢失。
 
-开机自启用 systemd 实现，先编译 `record_panel_app`，再安装：
+开机自启用 systemd 实现，先用 `bash scripts/build.sh` 编译全部程序，再安装：
 
 ```bash
 sudo bash scripts/install_autostart.sh install    # 设置在 /etc/default/body-camera
@@ -144,9 +156,11 @@ systemctl status body-camera-panel                # 按键程序，日志用 jou
 sudo bash scripts/install_autostart.sh uninstall
 ```
 
-开机后只启动按键程序，按键后才录像。按键程序崩溃时自动重启，正在进行的录像不受影响；正常关机时先停止并保存录像。
+同时安装车牌上传服务 `body-camera-upload`。在 `/etc/default/body-camera` 中填写 `RECORD_APP_PLATE_UPLOAD_URL`（后台地址）和 `RECORD_APP_DEVICE_ID`，再运行 `sudo systemctl restart body-camera-upload` 就开始上传；没有填地址时不运行。它崩溃后自动重启，和按键、录像互不影响。
 
-图形界面使用 `bash scripts/run_qt_frontend_real_screen.sh`，插好 USB 摄像头后在“录像配置”页选择；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
+开机后只启动按键程序和上传服务，按键后才录像。按键程序崩溃时自动重启，正在进行的录像不受影响；正常关机时先停止并保存录像。
+
+图形界面用 `bash scripts/build.sh qt_frontend` 编译，用 `bash scripts/run_qt_frontend_real_screen.sh` 启动，插好 USB 摄像头后在“录像配置”页选择；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
 
 ## 编译目标
 
@@ -160,12 +174,12 @@ cmake --build build --parallel 4 --target record_app # 只编译一个
 
 | 目标 | 内容 |
 |---|---|
-| `record_app` | 后端，需要 MPP（先运行 `scripts/build_mpp.sh`）和 libjpeg |
+| `record_app` | 后端，需要 MPP（由 `scripts/build.sh` 准备，也可以单独运行 `scripts/build_mpp.sh`）和 libjpeg |
 | `qt_frontend` | Qt 界面，需要 Qt5（Debian/Ubuntu 上是 `qtbase5-dev`） |
 | `record_panel_app` | 按键和指示灯程序，需要先加载驱动，见 [drivers/record_panel/](drivers/record_panel/README.md) |
 | `fake_producer` | 模拟摄像头 |
 
-选项在配置时用 `-D` 指定，会一直保留，改变后受影响的文件自动重新编译：
+选项在配置时用 `-D` 指定，会一直保留，改变后受影响的文件自动重新编译。使用 `scripts/build.sh` 时，前三项用同名的环境变量指定，例如 `USE_RGA=1 bash scripts/build.sh`：
 
 | 选项 | 作用 |
 |---|---|
@@ -176,17 +190,20 @@ cmake --build build --parallel 4 --target record_app # 只编译一个
 
 在 x86 电脑上交叉编译 arm64 程序，用法见 `cmake/aarch64-linux-gnu.cmake`。内核驱动不用 CMake，仍由内核的编译系统编译。
 
-AI 检测要在编译和运行时都启用，运行脚本会按环境变量 `USE_RKNN_DETECTOR=1` 设置编译选项。下面的命令每 5 帧检测一次，结果写到指定的 JSONL 文件；使用 `third_party/rknn_detector/` 中自带的模型，可以用 `RECORD_APP_AI_MODEL` 换成别的 YOLOv5 模型：
+使用 `rga720` 模式或 AI，但编译时没有启用时，仍然照常录像，只在日志中提示：缩放改用 CPU，AI 关闭。
+
+AI 检测要在编译和运行时都启用。下面的命令每 5 帧检测一次，结果写到指定的 JSONL 文件；使用 `third_party/rknn_detector/` 中自带的模型，可以用 `RECORD_APP_AI_MODEL` 换成别的 YOLOv5 模型：
 
 ```bash
-USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
+USE_RKNN_DETECTOR=1 bash scripts/build.sh record_app
+RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_RESULT_PATH=media/test_output/ai.jsonl bash scripts/run_record_app_live_mux.sh base 10
 ```
 
 识别车牌时换成两个车牌模型，转换方法见 [tools/plate/README.md](tools/plate/README.md)：
 
 ```bash
-USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
+RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_MODEL=plate_detect.rknn RECORD_APP_AI_PLATE_MODEL=plate_rec.rknn \
   bash scripts/run_record_app_live_mux.sh base 10
 
@@ -223,10 +240,10 @@ build/ai_offline_detect frames.nv12 1920 1080 result.jsonl plate_detect.rknn pla
 
 ```bash
 # 通过 record_app_control.sh 启动，命中时才能自动标记重点；直接用运行脚本时只有记录和提醒
-USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
+RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_MODEL=plate_detect.rknn RECORD_APP_AI_PLATE_MODEL=plate_rec.rknn \
-  RECORD_APP_PLATE_WATCHLIST=watchlist.csv RECORD_APP_PREVIEW_ENABLE=1 bash scripts/record_app_control.sh start
-# 从 Qt 界面开始录像时，在启动界面的命令前面加上同样的环境变量
+  RECORD_APP_PLATE_WATCHLIST=watchlist.csv bash scripts/record_app_control.sh start
+# 按键和 Qt 界面也要识别时，把这几项写进 /etc/default/body-camera，路径用绝对路径
 
 # 查一个车牌在哪个录像的第几秒；--hits 只列出命中名单的
 python3 scripts/find_plate.py 京A12345
@@ -263,12 +280,14 @@ python3 tools/plate_server.py --db plates.db --bind 0.0.0.0
 export RECORD_APP_RTSP_URL=rtsp://<服务器IP>:8554/live
 RECORD_APP_RECORD_MODE=manual bash scripts/record_app_control.sh start   # 识别车牌时加上前面的环境变量
 # 另开一个终端启动上传程序，可以一直开着，不影响录像
-python3 scripts/plate_uploader.py --url http://<服务器IP>:18080/VIID/MotorVehicles --device-id cam01
+python3 scripts/plate_uploader.py --url http://<服务器IP>:18080/VIID/MotorVehicles --device-id CAM-001
 
 # 任意一台电脑：看实时画面，查车牌
 ffplay -rtsp_transport tcp rtsp://<服务器IP>:8554/live
 curl -G http://<服务器IP>:18080/plates --data-urlencode plate=京A12345
 ```
+
+长期使用时，不用每次输入：把 `RECORD_APP_RTSP_URL` 和 `RECORD_APP_PLATE_UPLOAD_URL` 写进 `/etc/default/body-camera`，按键和 Qt 界面开始的录像都会推流，车牌由开机自启的 `body-camera-upload` 服务上传。
 
 服务器默认不保存视频，事后回看用板子上的 MP4。两个程序默认都没有密码，只能在可信网络中使用。
 
@@ -297,15 +316,15 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_ai` | 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理 |
 | `test_plate` | 车牌解码、拉正和 Python 参考实现一致；没有车牌、多个、倾斜、双层、没认出字、识别失败 |
 | `test_plate_events` | 车牌投票和去重、读取名单、写记录、标记重点失败或卡住 |
-| `test_plate_upload` | 断网补传、后台出错或卡住、上传中途强制结束、队列满、测试后台的去重和查询 |
+| `test_plate_upload` | 地址和编号的来源、断网补传、后台出错或卡住、上传中途强制结束、队列满、测试后台的去重和查询 |
 | `test_record_panel` | 按键控制录像和标记重点、自动待机、命中名单时闪灯、状态对应的灯、脚本失败或卡住、状态文件损坏 |
 | `test_frontend` | Qt 界面：开始和停止的顺序、重点标记、待机预录、选择 USB 摄像头、命中名单的提示、脚本卡住、状态文件损坏、预览重连；需要 Qt5 |
 | `test_record_output` | 推流卡住、断开或过几秒才被拒绝，以及麦克风失灵时，本地录像仍然完整；声音时间的推算 |
 | `test_segment_recording` | 分段不丢帧，强制结束后仍能播放，掉帧和丢失声音后音画对齐；需要 ffmpeg 带 libx264、libx265 |
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
 | `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错、过慢或卡死时录像完整；需要 ffmpeg 带 libx264 |
-| `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
-| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、重新配置的条件、安装开机自启 |
+| `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删；系统时间不对时的提示 |
+| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、录像时不编译、编译脚本、读取设置文件、水印的设置、循环覆盖的默认值、安装开机自启、设置摄像头参数 |
 | `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
@@ -316,6 +335,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 - 待机预录时不运行 AI，预录的那几秒里出现的车牌不会识别。
 - 车牌只差一个字的两辆车在 5 秒内先后出现、又没有同时出现在画面里时，可能只记一条。
 - 循环覆盖只删录像，不删车牌记录；录像已被删除的，`find_plate.py` 会提示。用同一个文件名重新录像时，旧的车牌记录会被覆盖，没来得及上传的会丢失。
+- 开始录像时，如果系统时间早于已有录像或录像程序的修改时间 1 分钟以上，会在日志、状态文件和 Qt 界面中提示，但不阻止录像。时间不对时，水印和车牌记录的时间会错，循环覆盖按修改时间排序，可能先删掉新的录像。系统时间比实际快时发现不了；那时录的像会让改正后的时间显得偏早，一直误报到它们被删除。
 - 突然断电会丢失最后几秒录像：没写完的一个分片，加上还没写到磁盘的数据。每秒写盘对存储卡速度和寿命的影响没有测量。
 - 录像使用分片 MP4，少数老播放器可能拖动较慢或不显示总时长。
 - 界面中的 USB 摄像头固定使用 720p30 MJPEG，不会检查摄像头是否支持；不支持时录像和预览可能启动失败。

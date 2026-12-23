@@ -1,12 +1,14 @@
-// 循环覆盖的单元测试：删除的顺序和数量，以及哪些文件绝对不能删。
+// 循环覆盖的单元测试：删除的顺序和数量，以及哪些文件绝对不能删。还有根据录像目录检查系统时间。
 // 剩余空间用临时目录中文件的总大小模拟，不会真的占满磁盘。
 
+#include "nodes/ClockCheck.hpp"
 #include "nodes/StorageCleaner.hpp"
 
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <dirent.h>
 #include <fstream>
 #include <functional>
@@ -215,6 +217,27 @@ void testKeepsRecording()
     CHECK(cleaner.stats().deleted_files == 34 && !cleaner.stats().full);
 }
 
+// 系统时间早于最新的录像或录像程序时要提示，几秒的误差不提示
+void testClockWarning()
+{
+    Folder folder(100);
+    // 现在是 folder.add 的基准时间之前 age 秒
+    const auto at = [&](int age, const std::string &program) {
+        return nodes::clockWarning(folder.path(""), std::int64_t{1700000000 - age} * 1000, program);
+    };
+    CHECK(at(900000, "/nonexistent").empty());  // 没有录像，也查不到程序
+    folder.add("a_part000.mp4", 300000);
+    folder.add("b.mp4", 200000);
+    folder.add("notes.txt", 0);  // 不是录像
+    folder.add("program", 100000);
+    const std::string program = folder.path("program");
+    CHECK(at(200000, "/nonexistent").empty() && at(200055, "/nonexistent").empty() && at(100000, program).empty());
+    CHECK(at(200065, "/nonexistent").find("早于已有录像") != std::string::npos);
+    CHECK(at(150000, program).find("早于录像程序") != std::string::npos);
+    CHECK(nodes::clockWarning("/nonexistent", (1700000000 - 150000) * 1000LL, program).find("早于录像程序") != std::string::npos);
+    CHECK(nodes::clockWarning(folder.path(""), std::int64_t{std::time(nullptr)} * 1000).empty());  // 本机现在的时间
+}
+
 }  // namespace
 
 int main()
@@ -223,6 +246,7 @@ int main()
     testProtectedFiles();
     testUnknownFreeSpace();
     testKeepsRecording();
+    testClockWarning();
     std::printf("test_storage_cleaner: checks=%d failures=%d\nresult=%s\n", g_checks, g_failures,
                 g_failures ? "fail" : "pass");
     return g_failures ? 1 : 0;

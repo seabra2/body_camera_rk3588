@@ -803,6 +803,19 @@ void testWindow()
         CHECK(waitFor([&]() { return textOf(window, "stream") == stream_texts[i + 1]; }));
     }
 
+    // 系统时间和帧率的提示用同一个位置，消失后也跟着消失
+    const auto warn = [&](const QString &warnings) {
+        QString json = recording_status;
+        write(project.config.status_path, json.replace("\"recording_active\"", warnings + "\"recording_active\"").toUtf8());
+    };
+    warn("\"time_warning\":\"早于已有录像\",");
+    CHECK(waitFor([&]() { return textOf(window, "message") == "系统时间不对，水印和车牌的时间会出错"; }));
+    CHECK(!window.findChild<QLabel *>("message")->isHidden() && textOf(window, "state") == "录像中");
+    warn("\"time_warning\":\"T\",\"fps_mismatch_warning\":\"F\",");
+    CHECK(waitFor([&]() { return textOf(window, "message").endsWith("时间会出错；帧率异常：F"); }));
+    warn("");
+    CHECK(waitFor([&]() { return window.findChild<QLabel *>("message")->isHidden(); }));
+
     click(window, "mark");
     CHECK(waitFor([&]() { return window.findChild<QPushButton *>("mark")->text() == "已标记 ✓"; }));
     CHECK(waitFor([&]() { return window.findChild<QPushButton *>("mark")->text() == "标记重点"; }));

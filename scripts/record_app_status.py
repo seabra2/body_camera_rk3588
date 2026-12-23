@@ -28,6 +28,7 @@ SIDECAR_KEYS = (
     "record_profile", "video_width", "video_height", "video_fps", "preview_width", "preview_height", "preview_fps",
     "audio_enabled", "audio_status", "container", "capture_started_at", "recording_elapsed_ms", "startup_latency_ms", "preroll_ms",
     "actual_capture_width", "actual_capture_height", "actual_capture_fps", "actual_pixfmt", "fps_mismatch_warning",
+    "time_warning",
     "encoder_input_frames", "encoder_output_frames", "encoder_callback_max_ms", "encoder_callback_over_20ms_count",
     "encoder_callback_over_100ms_count", "encoder_callback_over_500ms_count", "writer_write_max_ms",
     "writer_write_over_100ms_count",

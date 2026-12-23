@@ -3,6 +3,7 @@
 #include "nodes/AiInferNode.hpp"
 #include "nodes/AiRateController.hpp"
 #include "nodes/AiResultSink.hpp"
+#include "nodes/ClockCheck.hpp"
 #include "nodes/Env.hpp"
 #include "nodes/FramePool.hpp"
 #include "nodes/FrameWorker.hpp"
@@ -19,12 +20,14 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <string>
 
@@ -214,6 +217,8 @@ private:
     bool openAi();
     bool openOutput();
     void startCleaner(const std::string &mp4_path);
+    void startClockCheck(const std::string &mp4_path);
+    void readClockCheck(bool wait);
     bool beginIfRequested();
     void adjustAiRate(std::int64_t now_ms);
     void markStarted(std::int64_t preroll_ms);
@@ -247,6 +252,7 @@ private:
     std::uint32_t ai_failures_ = 0;  // 连续失败次数
     RecordOutput output_;
     StorageCleaner cleaner_;
+    std::future<std::string> clock_check_;
     StageProfiler profiler_;
     CaptureStats capture_stats_;
     RuntimeStatus status_;
@@ -436,6 +442,7 @@ bool RecordApp::openOutput()
         const std::string mp4_path = makeOutputConfig(config_, live_mux_).mp4_path;
         if (live_mux_) {
             startCleaner(mp4_path);
+            startClockCheck(mp4_path);
         }
         if (ai_opened_ && plates_enabled_) {
             plates_.beginRecording(mp4_path.empty() ? siblingPath(config_, ".mp4") : mp4_path);
@@ -464,6 +471,26 @@ void RecordApp::startCleaner(const std::string &mp4_path)
     cleaner_.start(cleaner);
 }
 
+// 录像多时查看整个目录需要一些时间，所以在后台进行，不推迟录像
+void RecordApp::startClockCheck(const std::string &mp4_path)
+{
+    const std::size_t slash = mp4_path.rfind('/');
+    const std::string folder = slash == std::string::npos ? "." : mp4_path.substr(0U, slash + 1U);
+    clock_check_ = std::async(std::launch::async, [folder, now_ms = wallNowMs()]() { return clockWarning(folder, now_ms); });
+}
+
+void RecordApp::readClockCheck(bool wait)
+{
+    if (!clock_check_.valid() ||
+        (!wait && clock_check_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) {
+        return;
+    }
+    status_.time_warning = clock_check_.get();
+    if (!status_.time_warning.empty()) {
+        std::fprintf(stderr, "record_app: warning: system time looks wrong: %s\n", status_.time_warning.c_str());
+    }
+}
+
 // 待机时每帧检查一次。返回 false 表示要求开始录像，但没能开始
 bool RecordApp::beginIfRequested()
 {
@@ -480,6 +507,7 @@ bool RecordApp::beginIfRequested()
     }
     status_.record_path = output_.recordPath();
     startCleaner(path);
+    startClockCheck(path);
     if (ai_opened_ && plates_enabled_) {
         plates_.beginRecording(path);
     }
@@ -721,6 +749,7 @@ void RecordApp::updateStatus(const char *state, const char *startup_state, const
 
     // 待机时没有在录像，界面和按键程序要按空闲处理
     const bool ended = std::strcmp(state, "stopped") == 0 || std::strcmp(state, "error") == 0;
+    readClockCheck(ended);
     status_.state = standby_ && !ended ? "standby" : state;
     status_.startup_state = startup_state;
     status_.last_record_message = message;

@@ -66,6 +66,7 @@ bool AppStatus::parse(const QByteArray &json, AppStatus *status, QString *error)
     s.error_message = text("error_message");
     s.record_profile = text("record_profile");
     s.fps_warning = text("fps_mismatch_warning");
+    s.time_warning = text("time_warning");
     s.video_width = integer("video_width");
     s.video_height = integer("video_height");
     s.video_fps = integer("video_fps");

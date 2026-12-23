@@ -3,6 +3,8 @@
 
 用法：
   python3 scripts/plate_uploader.py --url http://<后台地址>:18080/VIID/MotorVehicles --device-id cam01
+没有写 --url、--device-id 时使用环境变量 RECORD_APP_PLATE_UPLOAD_URL、RECORD_APP_DEVICE_ID，后者和录像水印上的编号相同。
+安装开机自启后，由 body-camera-upload 服务运行，这两项写在 /etc/default/body-camera；没有写地址时直接退出，不算出错。
 
 这是独立的程序，只读取录像目录中的 *_plates.jsonl，所以无论后台卡住、报错还是它自己退出，都不影响录像。
 记录先存进本地的队列文件，收到后台的成功回复才删除：
@@ -23,13 +25,27 @@ import sys
 import threading
 import urllib.parse
 
-DEFAULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "media", "test_output")
+DEFAULT_DEVICE_ID = "CAM-001"  # 与 config/ 中的 OSD_DEVICE_ID 相同
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_DIR = os.path.join(ROOT_DIR, "media", "test_output")
 BATCH = 50  # 连续发送这么多条之后，回头看一次有没有新记录
 REJECTED = (400, 413, 422)  # 后台认为这一条的内容有问题，重传也没有用
 
 
 def log(message):
     print("plate_uploader: " + message, flush=True)
+
+
+def hand_over(paths):
+    """以 root 运行时，把新建的文件交给项目目录的所有者，之后普通用户还能继续使用。"""
+    if os.geteuid() != 0:
+        return
+    owner = os.stat(ROOT_DIR)
+    for path in paths:
+        try:
+            os.chown(path, owner.st_uid, owner.st_gid, follow_symlinks=False)
+        except OSError as error:
+            log("cannot change the owner of %s: %s" % (path, error))
 
 
 def to_message(record, device_id):
@@ -132,7 +148,7 @@ class Queue:
 class Sender:
     def __init__(self, url, timeout):
         parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
+        if parts.scheme not in ("http", "https") or not parts.hostname or not parts.hostname.isascii():
             raise ValueError("bad url: " + url)
         self.connection_type = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         self.host = parts.hostname
@@ -177,8 +193,10 @@ def upload(queue, sender, stop):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--url", required=True, help="后台地址")
-    parser.add_argument("--device-id", required=True, help="设备编号，后台用它区分是哪台记录仪")
+    parser.add_argument("--url", default=os.environ.get("RECORD_APP_PLATE_UPLOAD_URL", "").strip(),
+                        help="后台地址，默认取自环境变量 RECORD_APP_PLATE_UPLOAD_URL")
+    parser.add_argument("--device-id", default=os.environ.get("RECORD_APP_DEVICE_ID") or DEFAULT_DEVICE_ID,
+                        help="设备编号，后台用它区分是哪台记录仪。默认取自环境变量 RECORD_APP_DEVICE_ID")
     parser.add_argument("--dir", default=DEFAULT_DIR, help="录像目录")
     parser.add_argument("--queue", help="队列文件，默认是录像目录中的 plate_upload.db")
     parser.add_argument("--max-pending", type=int, default=10000, help="队列最多保留多少条，默认 10000")
@@ -188,6 +206,9 @@ def main():
     parser.add_argument("--interval", type=float, default=1, help="每隔多少秒看一次有没有新记录，默认 1")
     parser.add_argument("--once", action="store_true", help="传完现有的记录就退出，传不完时返回 1")
     args = parser.parse_args()
+    if not args.url:
+        log("no server address, nothing to do; set RECORD_APP_PLATE_UPLOAD_URL or --url")
+        return 0
     try:
         sender = Sender(args.url, args.timeout)
     except ValueError as error:
@@ -198,7 +219,9 @@ def main():
         signal.signal(number, lambda *_: stop.set())
 
     path = args.queue or os.path.join(args.dir, "plate_upload.db")
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    folder = os.path.dirname(os.path.abspath(path))
+    created = [name for name in (folder, path, path + ".lock") if not os.path.exists(name)]
+    os.makedirs(folder, exist_ok=True)
     lock = open(path + ".lock", "w")  # 退出时由系统释放
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -206,6 +229,7 @@ def main():
         log("already running with queue " + path)
         return 1
     queue = Queue(path, args.max_pending)
+    hand_over(created)
     log("uploading %s, %d pending" % (args.dir, queue.pending()))
 
     retry = args.retry_min

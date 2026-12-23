@@ -167,16 +167,21 @@ static void test_repository_configs(void)
 {
     glob_t files;
 
-    CHECK(glob("config/*.conf", 0, NULL, &files) == 0 && files.gl_pathc >= 6U);
+    CHECK(glob("config/*.conf", 0, NULL, &files) == 0 && files.gl_pathc >= 5U);
     for (size_t i = 0; i < files.gl_pathc; ++i) {
         const char *path = files.gl_pathv[i];
         CHECK(load_file(path) == 0 && message[0] == '\0');
         CHECK(strcmp(config.preview_bind, "127.0.0.1") == 0); /* 预览没有密码，默认只有本机能访问 */
         if (strstr(path, "real_camera")) {
             CHECK(strcmp(config.capture_device, "/dev/video-camera0") == 0 && config.width == 1920 && config.fps == 30);
-            CHECK(config.pixfmt == V4L2_PIX_FMT_NV12 && strcmp(config.osd_device_id, "REAL-CAM-001") == 0);
-            CHECK(config.rga_enable == (strstr(path, "rga_720p") != NULL) && config.osd_enable == (strstr(path, "osd") != NULL));
+            CHECK(config.pixfmt == V4L2_PIX_FMT_NV12 && config.rga_enable == (strstr(path, "rga_720p") != NULL));
             CHECK(config.rga_output_width == (config.rga_enable ? 1280U : 0U));
+        }
+        if (strstr(path, "real_camera") || strstr(path, "usb_camera")) {
+            /* 录像默认有时间和设备编号；空闲预览也用这些配置，不能显示 REC。预览的帧率不能盖住水印 */
+            CHECK(config.osd_enable == 1 && config.osd_show_timestamp == 1 && config.osd_show_device_id == 1);
+            CHECK(config.osd_show_rec == 0 && strcmp(config.osd_device_id, "CAM-001") == 0);
+            CHECK(strcmp(config.fps_overlay_position, "top-right") == 0);
         }
     }
     globfree(&files);

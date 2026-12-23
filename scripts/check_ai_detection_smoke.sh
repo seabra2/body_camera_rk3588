@@ -2,6 +2,7 @@
 # 边录像边检测，确认 AI 在板子上能正常工作：任何一帧推理失败都算不通过。
 #
 # 用法：scripts/check_ai_detection_smoke.sh [录像模式] [秒数]
+# 要先启用 AI 编译：USE_RKNN_DETECTOR=1 bash scripts/build.sh record_app
 # 画面里最好有人，否则只能说明程序能运行，不能说明检测正确。
 set -euo pipefail
 
@@ -12,7 +13,6 @@ DURATION="${2:-10}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 OUT_DIR="$PWD/media/test_output"
 
-export USE_RKNN_DETECTOR=1 # 编译时启用 AI
 export RECORD_APP_AI_ENABLE=1
 export RECORD_APP_AI_STRICT=1
 export RECORD_APP_AI_INTERVAL="${RECORD_APP_AI_INTERVAL:-5}"

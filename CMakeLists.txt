@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(body_camera_rk3588 LANGUAGES C CXX)
 
-# 用法见 README“编译目标”。改变选项后重新运行 cmake 即可，受影响的文件会自动重新编译。
+# 用法见 README“编译目标”，在开发板上用 scripts/build.sh 编译。改变选项后重新运行 cmake 即可，受影响的文件会自动重新编译。
 option(USE_RGA "用 RGA 硬件缩放，需要 librga" OFF)
 option(USE_RKNN_DETECTOR "启用 AI 检测" OFF)
 option(BUILD_TESTS "编译单元测试" ON)
@@ -43,8 +43,6 @@ else()
   set(MPP_LIB "${SYSTEM_MPP_LIB}")
   set(MPP_INCLUDE "${SYSTEM_MPP_INCLUDE}")
 endif()
-# 运行脚本从缓存中读取它，判断是否需要重新配置
-set(MPP_LIBRARY "${MPP_LIB}" CACHE INTERNAL "使用的 MPP 库")
 if(MPP_LIB AND MPP_INCLUDE)
   set(MPP_FOUND TRUE)
   message(STATUS "MPP：${MPP_LIB}")
@@ -128,7 +126,9 @@ add_library(output STATIC
   src/nodes/TsWriter.cpp)
 target_link_libraries(output PUBLIC node_common media_base Threads::Threads)
 
-add_library(storage STATIC src/nodes/StorageCleaner.cpp)
+add_library(storage STATIC
+  src/nodes/ClockCheck.cpp
+  src/nodes/StorageCleaner.cpp)
 target_link_libraries(storage PUBLIC Threads::Threads)
 
 add_library(frame_worker STATIC

@@ -5,7 +5,7 @@ set -uo pipefail
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="$(mktemp -d /tmp/test_scripts.XXXXXX)"
 unset "${!RECORD_APP_@}" VERIFY AUDIO_DEVICE
-export APPLY_REAL_CAMERA_IQ=0 PATH="$WORK_DIR/bin:$PATH"
+export PATH="$WORK_DIR/bin:$PATH"
 
 check() {
   echo x >>"$ROOT/checks"
@@ -23,6 +23,11 @@ control() {
   "$ROOT/scripts/record_app_control.sh" "$@" >"$ROOT/output" 2>&1
 }
 
+# 录像程序实际使用的配置项，写了多次时以最后一次为准
+conf() {
+  grep "^$1=" "$ROOT/used.conf" | tail -n 1
+}
+
 wait_until() {
   for _ in {1..100}; do
     eval "$1" && return 0
@@ -34,23 +39,9 @@ wait_until() {
 # ---------- 假的外部程序 ----------
 
 mkdir "$WORK_DIR/bin"
-# 配置时像真的 cmake 一样记住选项
 cat >"$WORK_DIR/bin/cmake" <<'FAKE'
 #!/bin/bash
 echo "$*" >>"$ROOT/cmake_calls"
-if [[ "$1" == -S ]]; then
-  cache="$ROOT/build/CMakeCache.txt"
-  for option in "${@:5}"; do
-    name="${option#-D}"; name="${name%%=*}"; type=BOOL
-    [[ "$name" != RKNN_RT_LIB ]] || type=FILEPATH
-    [[ ! -f "$cache" ]] || sed -i "/^$name:/d" "$cache"
-    echo "$name:$type=${option#*=}" >>"$cache"
-  done
-  echo "MPP_LIBRARY:INTERNAL=$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" >>"$cache"
-  exit 0
-fi
-sleep "${FAKE_BUILD_SECONDS:-0}"
-exit "${FAKE_BUILD_CODE:-0}"
 FAKE
 # 内容以 GOOD 开头的文件才算完整的 MP4
 cat >"$WORK_DIR/bin/ffprobe" <<'FAKE'
@@ -133,7 +124,7 @@ if mode == "early":
 frames = [line for line in open(sys.argv[2]) if line.startswith("FRAME_COUNT=")][-1].strip()
 endless = frames == "FRAME_COUNT=0" or "RECORD_APP_PREVIEW_ONLY" in os.environ
 deadline = time.time() + (60 if endless else 0.3)
-if mode in ("crash", "late_crash", "broken"):
+if mode in ("crash", "late_crash") or (mode == "broken" and not endless):  # 录到停止为止时，等测试来停止，不能自己先退出
     deadline = time.time() + 1.5
 while not stop and time.time() < deadline:
     time.sleep(0.02)
@@ -155,7 +146,7 @@ setup() {
   cp -r "$SOURCE_DIR/scripts" "$SOURCE_DIR/config" "$SOURCE_DIR/configs" "$ROOT/"
   cp "$WORK_DIR/record_app" "$ROOT/build/"
   touch "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" "$ROOT/camera" "$ROOT/checks" "$ROOT/failures"
-  export RECORD_APP_CAPTURE_DEVICE="$ROOT/camera" RECORD_APP_STOP_TIMEOUT_SEC=2
+  export RECORD_APP_CAPTURE_DEVICE="$ROOT/camera" RECORD_APP_STOP_TIMEOUT_SEC=2 RECORD_APP_SETTINGS_FILE="$ROOT/settings"
   STATUS="$ROOT/media/test_output/record_app_status.json"
 }
 
@@ -201,12 +192,12 @@ test_manual() {
 
 # 定时录像：自己结束，不需要停止命令
 test_duration() {
-  check 'control start osd 7'
+  check 'control start rga720 7'
   check 'wait_until "[[ \$(field last_record_result) == completed ]]"'
   check '[[ "$(field state)" == stopped ]]'
-  check 'grep -q "^FRAME_COUNT=210$" "$ROOT/used.conf" && grep -q "^OSD_ENABLE=1$" "$ROOT/used.conf"'
-  check '[[ "$(field last_record_path)" == "$ROOT/media/test_output/real_camera_video_camera0_osd_7s_record_app_live_mux.mp4" ]]'
-  check '[[ "$(cat "$ROOT/cmake_calls")" == "-S $ROOT -B $ROOT/build"$'"'\n'"'"--build $ROOT/build --target record_app --parallel 4" ]]'
+  check 'grep -q "^FRAME_COUNT=210$" "$ROOT/used.conf" && grep -q "^RGA_ENABLE=1$" "$ROOT/used.conf"'
+  check '[[ "$(field last_record_path)" == "$ROOT/media/test_output/real_camera_video_camera0_rga_720p_7s_record_app_live_mux.mp4" ]]'
+  check '[[ ! -e "$ROOT/cmake_calls" ]]'  # 录像时不编译
 }
 
 # 录像程序中途退出：能播放的部分要保留，并报告错误
@@ -395,13 +386,133 @@ test_autostart() {
   check '"$install" install >"$ROOT/output"'
   check 'grep -qxF "ExecStart=\"$ROOT/build/record_panel_app\"" "$units/body-camera-panel.service"'
   check 'grep -qxF "ExecStop=/bin/bash \"$ROOT/scripts/record_app_control.sh\" stop" "$units/body-camera-save.service"'
-  check '[[ "$(grep -cxF "RequiresMountsFor=\"$ROOT\"" "$units"/*.service | grep -c ":1$")" == 2 ]]'  # 路径里有空格，要加引号
+  check '[[ "$(grep -cxF "RequiresMountsFor=\"$ROOT\"" "$units"/*.service | grep -c ":1$")" == 3 ]]'  # 路径里有空格，要加引号
   check 'grep -qx KillMode=process "$units/body-camera-panel.service" && ! grep -r @ROOT@ "$units"'
+  check 'grep -qxF "ExecStart=/usr/bin/python3 \"$ROOT/scripts/plate_uploader.py\"" "$units/body-camera-upload.service"'
+  # 上传服务和录像、按键程序没有依赖关系，读同一个设置文件
+  check '! grep -E "^(After|Before|Requires|Wants|BindsTo|PartOf|Conflicts)=" "$units/body-camera-upload.service" && ! grep -q upload "$units"/body-camera-{panel,save}.service'
+  check '[[ "$(grep -lxF "EnvironmentFile=-/etc/default/body-camera" "$units"/*.service | wc -l)" == 3 ]]'
   check '! grep -v "^#" "$settings" | grep .'  # 默认没有任何设置
   echo RECORD_PANEL_MODE=usb >"$settings"
   check '"$install" install >/dev/null && [[ "$(cat "$settings")" == RECORD_PANEL_MODE=usb ]]'
   check '"$install" uninstall >/dev/null && [[ -z "$(ls "$units")" && -e "$settings" ]]'
   check '((EUID == 0)) || ! DESTDIR= "$install" install 2>/dev/null'
+}
+
+# OV13855 的参数：安装时设一次，录像时不碰；设不成也不影响安装和录像
+test_camera_params() {
+  local install="$ROOT/scripts/install_autostart.sh" iq="$ROOT/dest/etc/iqfiles/ov13855_CMK-OT2016-FV1_default.json"
+  export DESTDIR="$ROOT/dest"
+  cp -r "$SOURCE_DIR/systemd" "$ROOT/"
+  printf '#!/bin/sh\n' >"$ROOT/build/record_panel_app" && chmod +x "$ROOT/build/record_panel_app"
+  printf '#!/bin/sh\necho "$*" >>"$ROOT/systemctl_calls"\n' >"$ROOT/systemctl" && chmod +x "$ROOT/systemctl"
+  export PATH="$ROOT:$PATH"
+  mkdir -p "$(dirname "$iq")"
+  cat >"$iq" <<'IQ'
+{"main_scene": [{"sub_scene": [{"scene_isp30": {"ae_calib": {
+  "CommCtrl": {"AecFrameRateMode": {"isFpsFix": 0, "FpsValue": 0}},
+  "LinearAeCtrl": {"Route": {"TimeDot": [0, 0.01, 0.06], "TimeDot_len": 3}}}}}]}]}
+IQ
+  check '"$install" install >"$ROOT/output" 2>&1 && grep -q "\"FpsValue\": 30" "$iq" && grep -q 0.025 "$iq"'
+  check '[[ "$(ls "$iq".bak.* | wc -l)" == 1 && "$(cat "$iq".bak.*)" == *0.06* ]]'
+  sleep 1.1  # 备份的名字精确到秒
+  check '"$install" install >"$ROOT/output" 2>&1 && [[ "$(ls "$iq".bak.* | wc -l)" == 1 ]]'  # 重复运行不再备份
+  check '[[ ! -e "$ROOT/systemctl_calls" ]]'  # 装到别的目录时不能重启本机的服务
+
+  echo '{}' >"$iq"  # 格式不认识
+  check '"$install" install >"$ROOT/output" 2>&1 && grep -q "warning: cannot set OV13855" "$ROOT/output" && [[ "$(cat "$iq")" == "{}" ]]'
+  rm "$iq"
+  check '"$install" install >"$ROOT/output" 2>&1 && ! grep -q OV13855 "$ROOT/output"'
+  check 'IQ_FILE="$iq" control start && wait_until "[[ \$(field last_record_result) == completed ]]" && [[ ! -e "$ROOT/systemctl_calls" ]]'
+}
+
+# 设置文件：所有途径开始的录像都读它；已有的环境变量优先；不执行其中的命令；写错了也能录像
+test_settings() {
+  used() { field "$1" "$ROOT/used_env.json"; }
+  export RECORD_APP_RECORD_MODE=manual
+  # 没有文件：提示后用默认值，打开预览但只监听本机
+  check 'control start && grep -q "settings: No such file" "$ROOT/output" && wait_until "[[ \$(field state) == running ]]"'
+  check '[[ "$(conf PREVIEW_ENABLE) $(conf PREVIEW_BIND)" == "PREVIEW_ENABLE=1 PREVIEW_BIND=127.0.0.1" ]]'
+  check '[[ "$(conf PREVIEW_WIDTH) $(conf PREVIEW_HEIGHT) $(conf PREVIEW_FPS)" == "PREVIEW_WIDTH=640 PREVIEW_HEIGHT=360 PREVIEW_FPS=10" ]]'
+  check 'control stop && ! grep -q "No such file" "$ROOT/output"'
+
+  cat >"$ROOT/settings" <<'SETTINGS'
+# 注释
+; 也是注释
+RECORD_APP_AI_ENABLE=1
+  RECORD_APP_AI_MODEL = "/opt/模型 1/a\"b\$c.rknn"  
+RECORD_APP_AI_PLATE_MODEL='/opt/$HOME/\x.rknn'
+RECORD_APP_AI_RESULT_PATH=$(touch "$ROOT/executed")`touch "$ROOT/executed"`
+RECORD_APP_PLATE_WATCHLIST=/a\ b.csv # 不是注释
+RECORD_APP_VIDEO_WIDTH=640
+RECORD_APP_VIDEO_HEIGHT=1
+RECORD_APP_VIDEO_HEIGHT=480
+RECORD_APP_AI_HOT_C="70
+touch "$ROOT/executed"
+export RECORD_APP_AI_COOL_C=60
+UID=5
+RECORD_APP_AI_INTERVAL=\
+7
+RECORD_APP_PREVIEW_ENABLE=0
+SETTINGS
+  printf 'RECORD_APP_PLATE_MIN_VOTES=4\r\nRECORD_APP_CONTROL_DIR=%s' "$ROOT/control" >>"$ROOT/settings"  # Windows 换行，末尾没有换行
+  check 'RECORD_APP_VIDEO_WIDTH=1280 control start && wait_until "[[ \$(field state) == running ]]"'
+  check '[[ "$(grep -c "line .* ignored" "$ROOT/output")" == 3 && ! -e "$ROOT/executed" ]]'
+  check '[[ "$(used RECORD_APP_AI_ENABLE) $(used RECORD_APP_AI_INTERVAL) $(used RECORD_APP_PLATE_MIN_VOTES)" == "1 7 4" ]]'
+  check '[[ "$(used RECORD_APP_AI_MODEL)" == "/opt/模型 1/a\"b\\\$c.rknn" ]]'
+  check '[[ "$(used RECORD_APP_AI_PLATE_MODEL)" == "/opt/\$HOME/\\x.rknn" ]]'
+  check '[[ "$(used RECORD_APP_PLATE_WATCHLIST)" == "/a b.csv # 不是注释" && "$(used RECORD_APP_AI_HOT_C)" == None ]]'
+  check '[[ "$(conf WIDTH) $(conf HEIGHT) $(conf PREVIEW_ENABLE)" == "WIDTH=1280 HEIGHT=480 PREVIEW_ENABLE=0" ]]'
+  check 'control stop && grep -q "record_app_control: stopped" "$ROOT/output" && [[ "$(field last_record_result)" == stopped ]]'
+
+  # 自带的示例去掉注释就能用；待机也读
+  sed 's/^#\([A-Z_]*=\)/\1/' "$SOURCE_DIR/systemd/body-camera.default" >"$ROOT/settings"
+  check 'control standby && ! grep -q ignored "$ROOT/output" && wait_until "[[ \$(field state) == standby ]]"'
+  check '[[ "$(used RECORD_APP_AI_ENABLE) $(used RECORD_APP_PLATE_WATCHLIST)" == "1 /opt/body-camera/watchlist.csv" ]]'
+  check 'control start && control stop && [[ "$(field last_record_result)" == stopped ]]'
+
+  # 文件中的摄像头只用于同一类模式
+  printf 'RECORD_PANEL_MODE=usb\nRECORD_APP_CAPTURE_DEVICE=%s\n' "$ROOT/camera" >"$ROOT/settings"
+  unset RECORD_APP_CAPTURE_DEVICE
+  check 'control start usb && wait_until "[[ \$(field state) == running ]]" && [[ "$(conf DEVICE)" == "DEVICE=$ROOT/camera" ]] && control stop'
+  check '! control start base && grep -q "not found: /dev/video-camera0" "$ROOT/output"'
+}
+
+# 水印：默认打开；设备编号可以改，字库没有的字符和写错的开关不能影响录像；空闲预览的编号和录像相同
+test_osd() {
+  local run="$ROOT/scripts/run_record_app_live_mux.sh" mode
+  export VERIFY=0
+  for mode in base rga720 usb; do
+    check '"$run" "$mode" 1 >"$ROOT/output" 2>&1'
+    check '[[ "$(conf OSD_ENABLE) $(conf OSD_SHOW_REC) $(conf OSD_DEVICE_ID)" == "OSD_ENABLE=1 OSD_SHOW_REC=0 OSD_DEVICE_ID=CAM-001" ]]'
+  done
+  check 'RECORD_APP_OSD_ENABLE=0 RECORD_APP_DEVICE_ID="JJ-0457 a" "$run" base 1 >"$ROOT/output" 2>&1 && ! grep -q "shown as" "$ROOT/output"'
+  check '[[ "$(conf OSD_ENABLE) $(conf OSD_DEVICE_ID)" == "OSD_ENABLE=0 OSD_DEVICE_ID=JJ-0457 a" ]]'
+  check 'RECORD_APP_OSD_ENABLE=off RECORD_APP_DEVICE_ID="巡逻车#7 $(printf %0300d 0)" "$run" base 1 >"$ROOT/output" 2>&1'
+  check '[[ "$(conf OSD_ENABLE) $(conf OSD_DEVICE_ID)" == "OSD_ENABLE=1 OSD_DEVICE_ID=_7 00000000000000000000000000000" ]]'
+  check 'grep -q "RECORD_APP_OSD_ENABLE must be 0 or 1" "$ROOT/output" && grep -q "shown as" "$ROOT/output"'
+  check '! "$run" osd 1 2>/dev/null && ! "$run" rga720-osd 1 2>/dev/null'
+
+  echo RECORD_APP_DEVICE_ID=JJ-9 >"$ROOT/settings"
+  check 'control start && wait_until "[[ \$(field last_record_result) == completed ]]" && [[ "$(conf OSD_DEVICE_ID)" == OSD_DEVICE_ID=JJ-9 ]]'
+  rm "$ROOT/used.conf"
+  check '"$ROOT/scripts/preview_only_control.sh" start >/dev/null && wait_until "[[ -s \"$ROOT/used.conf\" ]]"'
+  check '[[ "$(conf OSD_DEVICE_ID) $(conf OSD_ENABLE)" == "OSD_DEVICE_ID=JJ-9 OSD_ENABLE=1" ]]'
+  check '"$ROOT/scripts/preview_only_control.sh" stop >/dev/null'
+}
+
+# 循环覆盖：通过控制脚本录像和待机时默认打开，可以关闭；直接运行录像脚本时不打开
+test_loop() {
+  local command
+  loop() { field RECORD_APP_LOOP_MIN_FREE_MB "$ROOT/used_env.json"; }
+  export RECORD_APP_RECORD_MODE=manual
+  for command in start standby; do
+    check 'control $command && wait_until "[[ \$(field state) =~ running|standby ]]" && [[ "$(loop)" == 2048 ]] && control stop'
+    check 'RECORD_APP_LOOP_MIN_FREE_MB=0 control $command && wait_until "[[ \$(field state) =~ running|standby ]]" && [[ "$(loop)" == 0 ]] && control stop'
+  done
+  check 'RECORD_APP_LOOP_MIN_FREE_MB=4G control start && grep -q "using 2048: 4G" "$ROOT/output"'
+  check 'wait_until "[[ \$(field state) == running ]]" && [[ "$(loop)" == 2048 ]] && control stop'
+  check 'RECORD_APP_RECORD_MODE=duration VERIFY=0 "$ROOT/scripts/run_record_app_live_mux.sh" base 1 >"$ROOT/output" 2>&1 && [[ "$(loop)" == None ]]'
 }
 
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
@@ -412,7 +523,9 @@ test_start_failure() {
   check '! RECORD_APP_CAPTURE_DEVICE=/dev/nonexistent control start'
   check 'grep -q "capture device not found: /dev/nonexistent" "$ROOT/output"'
   check '[[ "$(field state)" == error && "$(field last_record_result)" == failed && "$(field last_record_size_bytes)" == 0 ]]'
-  check '! FAKE_BUILD_CODE=2 control start && [[ "$(field state)" == error && "$(field last_record_size_bytes)" == 0 ]]'
+  mv "$ROOT/build/record_app" "$ROOT/build/moved"
+  check '! control start && grep -q "bash scripts/build.sh" "$ROOT/output" && [[ "$(field state)" == error && "$(field last_record_size_bytes)" == 0 ]]'
+  mv "$ROOT/build/moved" "$ROOT/build/record_app"
   check '[[ "$(cat "$old")" == "GOOD old" ]]'  # 没有开始录，旧文件还在
   check '! RECORD_APP_RECORD_MODE=forever control start && ! control start base 0 && ! control start 4k 10'
   check '! control unknown'
@@ -426,12 +539,9 @@ test_stubborn() {
   check '[[ "$(field last_record_result)" == stopped && "$(field last_record_size_bytes)" == 10 ]]'
 }
 
-# 还在编译或等画面时停止：不算录像失败
+# 还在等画面时停止：不算录像失败
 test_stop_before_capture() {
   export RECORD_APP_RECORD_MODE=manual
-  check 'FAKE_BUILD_SECONDS=30 control start && [[ "$(field state)" == starting ]]'
-  check 'control stop'
-  check '[[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
   check 'FAKE_MODE=nocapture control start && control stop'
   check '[[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
 }
@@ -492,35 +602,43 @@ test_recover() {
   check 'control status && [[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
 }
 
-# 只在选项或 MPP 变化时重新配置；直接运行脚本时校验录像文件
+# 直接运行脚本：只运行编好的程序，校验录像文件
 test_run_script() {
-  local run="$ROOT/scripts/run_record_app_live_mux.sh" configure="-S $ROOT -B $ROOT/build"
-  # 最近一次运行的配置命令，没有重新配置时为空
-  configured() {
-    VERIFY="${VERIFY:-0}" "$run" "$@" 1 >"$ROOT/output" 2>&1 || return 1
-    grep -c -- "^--build " "$ROOT/cmake_calls" >"$ROOT/builds"
-    grep "^-S " "$ROOT/cmake_calls"
-    rm "$ROOT/cmake_calls"
-  }
-  echo "MPP_LIBRARY:INTERNAL=/usr/lib/librockchip_mpp.so.1" >"$ROOT/build/CMakeCache.txt"  # 之前用系统自带的 MPP 编译过
+  local run="$ROOT/scripts/run_record_app_live_mux.sh"
+  rm -r "$ROOT/build/mpp-vendored"  # 录像时不能再去下载 MPP
   printf '#!/bin/sh\necho "$*" >"$ROOT/ffmpeg_call"\n' >"$ROOT/ffmpeg" && chmod +x "$ROOT/ffmpeg"
-  check '[[ "$(PATH="$ROOT:$PATH" VERIFY=1 configured base)" == "$configure" && "$(cat "$ROOT/builds")" == 1 ]]'
+  check 'PATH="$ROOT:$PATH" VERIFY=1 "$run" base 1 >"$ROOT/output" 2>&1'
   check 'grep -q "\.mp4 -f null -" "$ROOT/ffmpeg_call"'
   check 'grep -q "final_mp4=$ROOT/media/test_output/real_camera_video_camera0_1s_record_app_live_mux.mp4" "$ROOT/output"'
-  check '[[ "$(configured base)" == "" && "$(cat "$ROOT/builds")" == 1 ]]'  # 源码可能有改动，仍要编译
+  check 'USE_RKNN_DETECTOR=1 USE_RGA=1 VERIFY=0 "$run" rga720 1 >"$ROOT/output" 2>&1 && [[ ! -e "$ROOT/cmake_calls" ]]'
 
-  check '[[ "$(configured rga720)" == "$configure -DUSE_RGA=ON" ]]'
-  check '[[ "$(configured base)" == "" && "$(configured rga720)" == "" ]]'  # 来回切换不重新编译
-  check '[[ "$(USE_RKNN_DETECTOR=1 configured base)" == "$configure -DUSE_RKNN_DETECTOR=ON" ]]'
-  check '[[ "$(USE_RKNN_DETECTOR=1 configured base)" == "" ]]'
-  check '[[ "$(RKNN_RT_LIB=/x/librknnrt.so configured base)" == "$configure -DRKNN_RT_LIB=/x/librknnrt.so" ]]'
-  check '[[ "$(RKNN_RT_LIB=/x/librknnrt.so configured base)" == "" ]]'
-
-  # USB 摄像头：使用 MJPEG，并且不运行只适合 MIPI 摄像头的参数脚本
-  check 'APPLY_REAL_CAMERA_IQ=1 VERIFY=0 "$run" usb 1 >"$ROOT/output" 2>&1'
+  # USB 摄像头：使用 MJPEG
+  check 'VERIFY=0 "$run" usb 1 >"$ROOT/output" 2>&1'
   check '[[ "$(grep ^PIXEL_FORMAT= "$ROOT/used.conf" | tail -n 1)" == PIXEL_FORMAT=MJPEG ]]'
   check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1280 ]]'
   check '! ls /tmp/record_app_live_mux.*.conf 2>/dev/null | xargs -r grep -l "$ROOT/camera" | grep .'  # 临时配置已删除
+}
+
+# 编译脚本：需要时准备 MPP，按环境变量设置选项。界面脚本只运行编好的程序
+test_build() {
+  local build="$ROOT/scripts/build.sh" configure="-S $ROOT -B $ROOT/build" compile="--build $ROOT/build"
+  printf 'echo mpp >>"$ROOT/cmake_calls"\n' >"$ROOT/scripts/build_mpp.sh"
+  built() {
+    rm -f "$ROOT/cmake_calls"
+    bash "$build" "$@" >"$ROOT/output" 2>&1 && cat "$ROOT/cmake_calls"
+  }
+  check '[[ "$(built)" == "$configure"$'"'\n'"'"$compile --parallel 4" ]]'
+  check '[[ "$(USE_RGA=1 USE_RKNN_DETECTOR=0 RKNN_RT_LIB=/x/a.so built record_app qt_frontend)" == "$configure -DUSE_RGA=1 -DUSE_RKNN_DETECTOR=0 -DRKNN_RT_LIB=/x/a.so"$'"'\n'"'"$compile --target record_app qt_frontend --parallel 4" ]]'
+  rm -r "$ROOT/build/mpp-vendored"
+  check '[[ "$(built qt_frontend)" == "$configure"* && "$(built record_app)" == "mpp"$'"'\n'"'"$configure"* && "$(built)" == mpp* ]]'
+  printf 'exit 1\n' >"$ROOT/scripts/build_mpp.sh"
+  check '! built >/dev/null && [[ ! -e "$ROOT/cmake_calls" ]]'
+
+  local screen="$ROOT/scripts/run_qt_frontend_real_screen.sh"
+  export QT_QPA_PLATFORM=offscreen
+  check '! "$screen" 2>"$ROOT/output" && grep -q "bash scripts/build.sh" "$ROOT/output"'
+  printf '#!/bin/sh\necho "$RECORD_APP_ROOT $*" >"$ROOT/qt_call"\n' >"$ROOT/build/qt_frontend" && chmod +x "$ROOT/build/qt_frontend"
+  check '"$screen" --fullscreen >/dev/null && [[ "$(cat "$ROOT/qt_call")" == "$ROOT --fullscreen" && ! -e "$ROOT/cmake_calls" ]]'
 }
 
 # 空闲预览
@@ -534,7 +652,7 @@ test_preview() {
   check '[[ "$(grep ^PREVIEW_BIND= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_BIND=127.0.0.1 ]]'
   check 'grep -q "url=http://127.0.0.1:8081/stream.mjpg" "$ROOT/output"'
   check '"$preview" start | grep -q "already running pid=$pid"'
-  check '"$preview" stop && ! kill -0 "$pid" 2>/dev/null && "$preview" stop'
+  check '"$preview" stop && wait_until "! kill -0 $pid 2>/dev/null" && "$preview" stop'  # 结束后要等系统回收才会消失
   check '"$preview" status | grep -q stopped'
 
   echo '{"id": "x", "video_width": 1280, "video_height": 720, "preview_width": 320, "preview_height": "bad"}' \
@@ -559,7 +677,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(resume resume_gives_up autostart manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script preview)
+tests=(resume resume_gives_up autostart camera_params settings osd loop manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script build preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

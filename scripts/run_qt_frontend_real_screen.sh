@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 编译 Qt 界面并显示在开发板的屏幕上。参数原样传给 qt_frontend，例如 --fullscreen。
+# 在开发板的屏幕上显示 Qt 界面，要先用 scripts/build.sh 编译。参数原样传给 qt_frontend，例如 --fullscreen。
 #
 # 有桌面时使用 X11（xcb）；没有桌面时直接输出到屏幕（eglfs），这时总是全屏。
 # 自动选择不合适时，用环境变量 QT_QPA_PLATFORM 指定。
@@ -8,8 +8,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export RECORD_APP_ROOT="$ROOT_DIR"
 
-cmake -S "$ROOT_DIR" -B "$ROOT_DIR/build"
-cmake --build "$ROOT_DIR/build" --target qt_frontend --parallel 4
+if [[ ! -x "$ROOT_DIR/build/qt_frontend" ]]; then
+  echo "run_qt_frontend_real_screen: build/qt_frontend not found, build it first: bash scripts/build.sh" >&2
+  exit 1
+fi
 
 # 从 SSH 或 root 终端启动时没有这两个变量，要自己找到桌面会话
 if [[ -z "${DISPLAY:-}" && -e /tmp/.X11-unix/X0 ]]; then

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 空闲预览：不录像，只让 record_app 提供 HTTP 预览。Qt 界面在没有录像时使用。
-# 摄像头和分辨率取自界面中选择的录像配置。
+# 摄像头和分辨率取自界面中选择的录像配置，水印和录像时相同。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,6 +10,8 @@ PID_FILE="$RUNTIME_DIR/preview_only.pid"
 CONFIG="$RUNTIME_DIR/preview_only.conf"
 PORT="${RECORD_APP_IDLE_PREVIEW_PORT:-8081}"
 URL="http://127.0.0.1:$PORT/stream.mjpg"
+# shellcheck source=scripts/settings.sh
+source "$ROOT_DIR/scripts/settings.sh"
 
 # 以 root 运行时，把文件交还给项目目录的所有者，之后普通用户还能继续使用
 hand_over() {
@@ -65,6 +67,7 @@ write_config() {
   echo "PREVIEW_PORT=$PORT"
   echo "PREVIEW_WIDTH=640"
   echo "PREVIEW_HEIGHT=360"
+  osd_config
   profile_config
 }
 
@@ -75,10 +78,11 @@ start() {
     return 0
   fi
   if [[ ! -x "$ROOT_DIR/build/record_app" ]]; then
-    echo "preview_only_control: build/record_app not found, build it first, see README" >&2
+    echo "preview_only_control: build/record_app not found, build it first: bash scripts/build.sh record_app" >&2
     return 1
   fi
 
+  load_settings base # 选择了 USB 摄像头时，profile_config 会换成它的设备
   mkdir -p "$RUNTIME_DIR" "$LOG_DIR"
   write_config >"$CONFIG"
   log="$LOG_DIR/preview_only_$(date +%Y%m%d_%H%M%S).log"

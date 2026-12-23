@@ -33,6 +33,7 @@ struct AppStatus {
     QString error_message;
     QString record_profile;
     QString fps_warning;
+    QString time_warning;
     int video_width = 0;
     int video_height = 0;
     int video_fps = 0;
