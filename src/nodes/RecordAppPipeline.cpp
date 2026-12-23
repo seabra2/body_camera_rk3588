@@ -179,7 +179,7 @@ constexpr int kBranchStopTimeoutMs = 3000;    // 录像保存完后，预览和 
 
 // 录像程序主流程：
 //
-//   摄像头 -> 预处理 -> 复制一次 --+--> 录像分支：编码 -> RecordOutput（MP4、裸码流、推流）
+//   摄像头 -> 预处理 -> 共用画面 --+--> 录像分支：编码 -> RecordOutput（MP4、裸码流、推流）
 //        （主线程）              +--> 预览分支：JPEG -> HTTP
 //                                +--> AI 分支：检测 -> JSONL；识别车牌时 -> 去重、比对名单 -> 车牌记录
 //
@@ -485,7 +485,6 @@ bool RecordApp::captureFrames()
 
     for (std::uint32_t i = 0; limit == 0U || i < limit; ++i) {
         media::MediaFrame raw;
-        media::MediaFrame processed;
 
         if (g_stop_requested) {
             return true;
@@ -500,7 +499,13 @@ bool RecordApp::captureFrames()
 
         profiler_.beginFrame();
         const std::int64_t read_ms = StageProfiler::nowMs();
-        if (!source_.read(raw)) {
+        // 画面最后要写到共用的内存里。不用转换时，从摄像头直接读到那里，省去一次整帧拷贝
+        const std::shared_ptr<PooledFrame> frame = pool_.acquire(std::max(source_.format().size, format_.size));
+        if (!frame) {
+            std::perror("FramePool::acquire");
+            return false;
+        }
+        if (!source_.read(raw, preprocess_.inPlace() ? frame->storage.data() : nullptr)) {
             if (g_stop_requested) {
                 return true;
             }
@@ -511,18 +516,14 @@ bool RecordApp::captureFrames()
         profiler_.recordStage("read", read_ms, preprocess_ms);
         capture_stats_.record(preprocess_ms);
 
-        if (!preprocess_.process(raw, processed)) {
+        if (!preprocess_.process(raw, frame->info, frame->storage.data())) {
             std::perror("VideoPreprocessNode::process");
             return false;
         }
         const std::int64_t fanout_ms = StageProfiler::nowMs();
         profiler_.recordStage("preprocess", preprocess_ms, fanout_ms);
 
-        const FramePtr frame = pool_.copy(processed, i + 1U == limit);
-        if (!frame) {
-            std::perror("FramePool::copy");
-            return false;
-        }
+        frame->is_last = i + 1U == limit;
         if (!preview_only_ && !record_branch_.push(frame)) {
             return false;
         }

@@ -56,24 +56,23 @@ bool VideoSourceNode::open(const DemoPipelineConfig &config)
         format_.stride_uv = capture_.stride_uv;
         format_.size = capture_.frame_size;
     }
-    buffer_.assign(format_.size, 0U);
     return true;
 }
 
 // 拷贝一次并立即归还：下游会多次读这一帧，而驱动缓冲可能不带 CPU 缓存，反复读更慢；
 // 同时避免下游变慢时长期占住驱动缓冲而丢帧。能否去掉这次拷贝，需要在板子上实测再定。
-// MJPEG 在这里直接解码到 buffer_，不多拷贝一次。
-bool VideoSourceNode::copyFrame(const V4L2CaptureFrame &captured)
+// MJPEG 在这里直接解码到 target，不多拷贝一次。
+bool VideoSourceNode::copyFrame(const V4L2CaptureFrame &captured, std::uint8_t *target)
 {
     if (capture_.pixfmt == V4L2_PIX_FMT_MJPEG) {
         return mjpeg_decode_nv12(static_cast<const std::uint8_t *>(captured.data), captured.size, capture_.width,
-                                 capture_.height, buffer_.data()) == 0;
+                                 capture_.height, target) == 0;
     }
-    std::memcpy(buffer_.data(), captured.data, captured.size);
+    std::memcpy(target, captured.data, captured.size);
     return true;
 }
 
-bool VideoSourceNode::read(media::MediaFrame &frame)
+bool VideoSourceNode::read(media::MediaFrame &frame, std::uint8_t *target)
 {
     V4L2CaptureFrame captured{};
 
@@ -81,11 +80,15 @@ bool VideoSourceNode::read(media::MediaFrame &frame)
         errno = EINVAL;
         return false;
     }
+    if (!target) {
+        buffer_.resize(format_.size);
+        target = buffer_.data();
+    }
     for (int damaged = 0;;) {
         if (v4l2_capture_dequeue(&capture_, &captured, timeout_ms_) != 0) {
             return false;
         }
-        const bool copied = copyFrame(captured);
+        const bool copied = copyFrame(captured, target);
         const int error = errno;
         if (v4l2_capture_requeue(&capture_, &captured) != 0) {
             return false;
@@ -116,7 +119,7 @@ bool VideoSourceNode::read(media::MediaFrame &frame)
     }
 
     frame = format_;
-    frame.data = buffer_.data();
+    frame.data = target;
     frame.seq = next_seq_;
     frame.pts_ms = last_pts_ms_;
     frame.time_us = last_time_us_;

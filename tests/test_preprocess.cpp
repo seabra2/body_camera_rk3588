@@ -300,7 +300,9 @@ void testNoTransform()
         media::MediaFrame output;
         CHECK(node.open(config, input) && std::strcmp(node.scaler(), "none") == 0);
         CHECK(node.process(input, output));
-        CHECK(output.data == input.data);  // 原地处理，没有拷贝整帧
+        CHECK(node.inPlace() && output.data == input.data);  // 原地处理，没有拷贝整帧
+        std::uint8_t unused = 7;
+        CHECK(stride != 64U || (node.process(input, output, &unused) && output.data == input.data && unused == 7));
         CHECK(output.size == tight.size() && std::memcmp(output.data, tight.data(), tight.size()) == 0);
         CHECK(output.stride_y == 64 && output.stride_uv == 64 && output.pts_ms == 1234 && output.time_us == 5678 && output.seq == 56);
     }
@@ -313,6 +315,11 @@ void testNoTransform()
     CHECK(node.open({}, input) && node.format().format == V4L2_PIX_FMT_NV12);
     CHECK(node.process(input, output) && output.format == V4L2_PIX_FMT_NV12 && output.size == 64U * 32U * 3U / 2U);
     CHECK(*std::max_element(static_cast<std::uint8_t *>(output.data), static_cast<std::uint8_t *>(output.data) + output.size) == 100);
+
+    // 直接转换到调用方的内存，不写越界
+    Bytes target(output.size + 1U, 0x55);
+    CHECK(!node.inPlace() && node.process(input, output, target.data()) && output.data == target.data());
+    CHECK(target[0] == 100 && target[output.size - 1U] == 100 && target.back() == 0x55);
 }
 
 // 同一组参数分别用 RGA 和 CPU 处理，结果的尺寸和内容都应该正确
@@ -348,7 +355,9 @@ void testTransforms()
             VideoPreprocessNode node;
             media::MediaFrame output;
             CHECK(node.open(config, input) && std::strcmp(node.scaler(), rga ? "rga" : "cpu") == 0);
-            CHECK(node.process(input, output));
+            Bytes target(node.format().size + 1U, 0x55);
+            CHECK(!node.inPlace() && node.process(input, output, target.data()));
+            CHECK(output.data == target.data() && target.back() == 0x55);
             CHECK(output.width == c.width && output.height == c.height && output.stride_y == c.width &&
                   output.size == static_cast<std::size_t>(c.width) * c.height * 3U / 2U);
             CHECK(cornersAre(output, c.corners[0], c.corners[1], c.corners[2], c.corners[3]));

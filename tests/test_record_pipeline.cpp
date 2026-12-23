@@ -230,6 +230,12 @@ private:
     pid_t pid_ = -1;
 };
 
+// 假摄像头第 index 帧画面的颜色，相邻的帧不相同
+std::uint8_t frameMark(std::uint64_t index)
+{
+    return static_cast<std::uint8_t>(index % 200U + 20U);
+}
+
 int videoFrames(const std::string &path)
 {
     return std::atoi(run("ffprobe -v error -count_packets -show_entries stream=nb_read_packets -of csv=p=0 -select_streams v " + path).c_str());
@@ -500,10 +506,11 @@ int v4l2_capture_open(V4L2Capture *capture, const char *, uint32_t width, uint32
 
 int v4l2_capture_dequeue(V4L2Capture *capture, V4L2CaptureFrame *frame, int)
 {
-    static const Bytes image(v4l2_capture_frame_size(kWidth, kHeight, V4L2_PIX_FMT_NV12), 0x80);
+    static Bytes image(v4l2_capture_frame_size(kWidth, kHeight, V4L2_PIX_FMT_NV12));
     static const Clock::time_point start = Clock::now();
     const Clock::time_point due = start + std::chrono::microseconds(capture->stats.frames * 1000000U / kFps);
     std::this_thread::sleep_until(due);
+    std::fill(image.begin(), image.end(), frameMark(capture->stats.frames));
     frame->data = image.data();
     frame->size = image.size();
     frame->timestamp_ns = static_cast<std::uint64_t>(std::chrono::nanoseconds(due.time_since_epoch()).count());
@@ -537,9 +544,15 @@ int mpp_encoder_write_headers(MppEncoder *, MppEncoderPacketCallback, void *)
     return 0;  // 每个关键帧都自带参数头
 }
 
-int mpp_encoder_encode_frame(MppEncoder *, const void *, size_t, int eos, int64_t, MppEncoderPacketCallback callback, void *opaque)
+int mpp_encoder_encode_frame(MppEncoder *, const void *raw, size_t size, int eos, int64_t, MppEncoderPacketCallback callback, void *opaque)
 {
     static std::size_t index = 0;
+    // 送来的必须是第 index 帧，而且编码期间没有被后面的画面覆盖
+    const auto *pixels = static_cast<const std::uint8_t *>(raw);
+    const std::uint8_t mark = frameMark(index);
+    CHECK(size == static_cast<std::size_t>(kWidth) * kHeight * 3U / 2U);
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    CHECK(std::all_of(pixels, pixels + size, [mark](std::uint8_t pixel) { return pixel == mark; }));
     const Bytes &data = g_frames[index++ % g_frames.size()];
     return callback(opaque, data.data(), data.size(), eos);
 }

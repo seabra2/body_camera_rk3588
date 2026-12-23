@@ -3,6 +3,7 @@
 #include "nodes/FramePool.hpp"
 #include "nodes/FrameWorker.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -44,18 +45,17 @@ double msSince(Clock::time_point start)
 
 FramePtr makeFrame(FramePool &pool, std::uint64_t seq, bool last = false)
 {
-    std::vector<std::uint8_t> data(1000, static_cast<std::uint8_t>(seq));
-    media::MediaFrame frame;
-    frame.data = data.data();
-    frame.size = data.size();
-    frame.seq = seq;
-    return pool.copy(frame, last);
+    const auto frame = pool.acquire(1000);
+    std::fill(frame->storage.begin(), frame->storage.end(), static_cast<std::uint8_t>(seq));
+    frame->info.seq = seq;
+    frame->is_last = last;
+    return frame;
 }
 
 void testPool()
 {
     auto pool = std::make_unique<FramePool>();
-    CHECK(!pool->copy({}, false) && errno == EINVAL);
+    CHECK(!pool->acquire(0) && errno == EINVAL);
 
     FramePtr first = makeFrame(*pool, 1);
     const FramePtr second = makeFrame(*pool, 2, true);
@@ -69,6 +69,11 @@ void testPool()
     CHECK(makeFrame(*pool, 3)->info.data != memory && pool->allocated() == 3);
     shared.reset();
     CHECK(makeFrame(*pool, 4)->info.data == memory && pool->allocated() == 3);
+
+    // 重复使用时，上一帧的说明要清掉，尺寸可以改变
+    const auto resized = pool->acquire(500);
+    CHECK(resized->info.size == 500 && resized->storage.size() == 500 && resized->info.data == resized->storage.data());
+    CHECK(resized->info.seq == 0 && !resized->is_last);
 
     pool.reset();  // 池子先销毁，借出的帧仍然有效
     CHECK(static_cast<const std::uint8_t *>(second->info.data)[0] == 2);

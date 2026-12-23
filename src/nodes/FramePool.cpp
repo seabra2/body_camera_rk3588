@@ -1,15 +1,14 @@
 #include "nodes/FramePool.hpp"
 
 #include <cerrno>
-#include <cstring>
 #include <new>
 #include <utility>
 
 namespace nodes {
 
-FramePtr FramePool::copy(const media::MediaFrame &frame, bool is_last)
+std::shared_ptr<PooledFrame> FramePool::acquire(std::size_t size)
 {
-    if (!frame.data || frame.size == 0U) {
+    if (size == 0U) {
         errno = EINVAL;
         return nullptr;
     }
@@ -29,15 +28,15 @@ FramePtr FramePool::copy(const media::MediaFrame &frame, bool is_last)
         if (!item) {
             item = std::make_unique<PooledFrame>();
         }
-        item->storage.resize(frame.size);
-        std::memcpy(item->storage.data(), frame.data, frame.size);
-        item->info = frame;
+        item->storage.resize(size);
+        item->info = {};
         item->info.data = item->storage.data();
-        item->is_last = is_last;
+        item->info.size = size;
+        item->is_last = false;
 
         const std::shared_ptr<State> state = state_;
-        return FramePtr(item.release(), [state](const PooledFrame *used) {
-            std::unique_ptr<PooledFrame> owned(const_cast<PooledFrame *>(used));
+        return std::shared_ptr<PooledFrame>(item.release(), [state](PooledFrame *used) {
+            std::unique_ptr<PooledFrame> owned(used);
             std::lock_guard<std::mutex> lock(state->mutex);
             state->free.push_back(std::move(owned));
         });

@@ -555,6 +555,12 @@ void testVideoSourceNode()
 
     g_driver.events = {frame(0)};
     CHECK(source.open(config) && source.read(got) && got.seq == 0 && got.pts_ms == 0);  // 可以重新打开
+
+    // 直接读到调用方的内存
+    std::vector<std::uint8_t> target(source.format().size + 1U, 0x55);
+    g_driver.events = {frame(7)};
+    CHECK(source.read(got, target.data()) && got.data == target.data() && got.size == source.format().size);
+    CHECK(target[0] == 7 && target[got.size - 1U] == 7 && target.back() == 0x55 && g_driver.queued.size() == 4);
 }
 
 // 生成一帧 JPEG：上半部分亮度为 y1，下半部分为 y2。stripes 让 U、V 逐行互换。

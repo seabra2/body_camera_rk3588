@@ -3,7 +3,6 @@
 #include <cerrno>
 #include <cstdio>
 #include <ctime>
-#include <linux/videodev2.h>
 
 extern "C" {
 #include "min_demo/pixel_convert.h"
@@ -49,12 +48,11 @@ bool VideoPreprocessNode::open(const PreprocessConfig &config, const media::Medi
     format_.size = nv12Size(format_.width, format_.height);
     format_.format = V4L2_PIX_FMT_NV12;
 
-    if (source_.format == V4L2_PIX_FMT_YUYV) {
-        converted_.resize(nv12Size(source_.width, source_.height));
-    }
     transform_enabled_ = nv12_transform_is_identity(&transform) == 0;
     if (transform_enabled_) {
-        transformed_.resize(format_.size);
+        if (source_.format == V4L2_PIX_FMT_YUYV) {
+            converted_.resize(nv12Size(source_.width, source_.height));
+        }
         use_rga_ = rga_processor_open(&rga_, &transform) == 0;
         if (!use_rga_) {
             std::fprintf(stderr, "preprocess: RGA unavailable, scaling on CPU\n");
@@ -63,7 +61,7 @@ bool VideoPreprocessNode::open(const PreprocessConfig &config, const media::Medi
     return true;
 }
 
-bool VideoPreprocessNode::process(const media::MediaFrame &input, media::MediaFrame &output)
+bool VideoPreprocessNode::process(const media::MediaFrame &input, media::MediaFrame &output, std::uint8_t *target)
 {
     if (!input.data || format_.size == 0U || input.format != source_.format || input.width != source_.width ||
         input.height != source_.height) {
@@ -80,11 +78,16 @@ bool VideoPreprocessNode::process(const media::MediaFrame &input, media::MediaFr
         return false;
     }
 
+    if (!target && !inPlace()) {
+        output_.resize(format_.size);
+        target = output_.data();
+    }
     if (input.format == V4L2_PIX_FMT_YUYV) {
-        if (yuyv_to_nv12(data, stride_y, input.width, input.height, converted_.data()) != 0) {
+        std::uint8_t *const converted = transform_enabled_ ? converted_.data() : target;
+        if (yuyv_to_nv12(data, stride_y, input.width, input.height, converted) != 0) {
             return false;
         }
-        data = converted_.data();
+        data = converted;
         stride_y = input.width;
         stride_uv = input.width;
     } else if (stride_y < input.width || stride_uv < input.width) {
@@ -93,8 +96,8 @@ bool VideoPreprocessNode::process(const media::MediaFrame &input, media::MediaFr
     }
 
     if (transform_enabled_) {
-        transform(data, stride_y, stride_uv);
-        data = transformed_.data();
+        transform(data, stride_y, stride_uv, target);
+        data = target;
     } else if (nv12_pack(data, input.width, input.height, stride_y, stride_uv) != 0) {
         return false;
     }
@@ -109,7 +112,7 @@ bool VideoPreprocessNode::process(const media::MediaFrame &input, media::MediaFr
     return true;
 }
 
-void VideoPreprocessNode::transform(std::uint8_t *data, std::uint32_t stride_y, std::uint32_t stride_uv)
+void VideoPreprocessNode::transform(std::uint8_t *data, std::uint32_t stride_y, std::uint32_t stride_uv, std::uint8_t *target)
 {
     if (use_rga_) {
         // RGA 只接受一个行宽，且要对齐；不满足时先去掉行填充
@@ -118,7 +121,7 @@ void VideoPreprocessNode::transform(std::uint8_t *data, std::uint32_t stride_y, 
             stride_y = source_.width;
             stride_uv = source_.width;
         }
-        if (rga_processor_run(&rga_, data, stride_y, transformed_.data()) == 0) {
+        if (rga_processor_run(&rga_, data, stride_y, target) == 0) {
             rga_failures_ = 0;
             return;
         }
@@ -127,14 +130,14 @@ void VideoPreprocessNode::transform(std::uint8_t *data, std::uint32_t stride_y, 
             use_rga_ = false;
         }
     }
-    nv12_transform_run_cpu(&config_.transform, data, stride_y, stride_uv, transformed_.data());
+    nv12_transform_run_cpu(&config_.transform, data, stride_y, stride_uv, target);
 }
 
 void VideoPreprocessNode::close()
 {
     rga_processor_close(&rga_);
     converted_.clear();
-    transformed_.clear();
+    output_.clear();
     source_ = {};
     format_ = {};
     transform_enabled_ = false;
