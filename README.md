@@ -61,6 +61,7 @@ flowchart LR
 | `drivers/` | 内核驱动：[录像按键和指示灯](drivers/record_panel/README.md) |
 | `config/`、`configs/` | 采集编码参数、录像档位 |
 | `scripts/` | 运行、控制与验证脚本 |
+| `tools/plate/` | [车牌模型的导出、量化和精度对比](tools/plate/README.md)，在 PC 上运行；还没有接入录像程序 |
 | `third_party/` | RKNN 的头文件、运行库和模型，RGA 头文件（只给测试用）；MPP 由 `scripts/build_mpp.sh` 下载编译，不放在仓库里 |
 | `docs/` | 架构说明、开发日志、无摄像头验证方法 |
 
