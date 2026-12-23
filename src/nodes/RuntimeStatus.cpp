@@ -33,8 +33,9 @@ std::uint64_t diskFreeBytes(const std::string &path)
     return static_cast<std::uint64_t>(info.f_bavail) * info.f_frsize;
 }
 
-// 各温度传感器中的最高值，读不到时返回 -1
-double temperatureC()
+}  // namespace
+
+double highestTemperatureC()
 {
     double highest = -1.0;
     for (int i = 0;; ++i) {
@@ -51,8 +52,6 @@ double temperatureC()
     }
 }
 
-}  // namespace
-
 bool ensureParentDir(const std::string &path)
 {
     return utils_mkdir_p(parentDir(path).c_str()) == 0;
@@ -68,6 +67,8 @@ std::string RuntimeStatus::toJson() const
         .addOptional("rtsp_url", rtsp_url)
         .add("rtsp_status", rtsp_status)
         .add("ai_status", ai_status)
+        .add("ai_interval", ai_interval)
+        .add("ai_slow_reason", ai_slow_reason)
         .addOptional("ai_result_path", ai_result_path)
         .add("last_hit_id", last_hit_id)
         .add("last_hit_plate", last_hit_plate)
@@ -78,7 +79,7 @@ std::string RuntimeStatus::toJson() const
         .add("error_code", error_code)
         .add("error_message", error_message)
         .add("disk_free_bytes", diskFreeBytes(record_path));
-    json.add("temperature_c", temperatureC())
+    json.add("temperature_c", highestTemperatureC())
         .add("last_record_result", last_record_result)
         .add("last_record_path", record_path)
         .add("last_record_size_bytes", 0)  // 录像结束后由 record_app_status.py 填写

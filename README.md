@@ -178,6 +178,20 @@ build/ai_offline_detect frames.nv12 1920 1080 result.jsonl plate_detect.rknn pla
 
 结果中每个车牌多出这几项：`plate` 车牌号（没认出来时为空）、`plate_score` 各个字的概率中最低的一个、`color` 颜色、`double_line` 是否双层、`corners` 原画面中的 4 个角点。每帧最多识别 8 个车牌。
 
+### 检测频率自动调节
+
+板子太热、AI 处理不过来或录像队列满时，程序自动加大检测间隔，恢复后再调回来，把资源留给录像。状态文件中的 `ai_interval` 是当前间隔，`ai_slow_reason` 是减慢的原因。
+
+| 环境变量 | 默认值 | 含义 |
+|---|---|---|
+| `RECORD_APP_AI_INTERVAL` | 1 | 正常时每隔几帧检测一次，自动调节不会比它更快 |
+| `RECORD_APP_AI_MAX_INTERVAL` | 帧率的一半 | 最慢时每隔几帧检测一次；识别车牌时，保证 5 秒内仍能认够 3 次 |
+| `RECORD_APP_AI_HOT_C` | 80 | 达到这个温度（℃）就减慢 |
+| `RECORD_APP_AI_COOL_C` | 72 | 低于这个温度才开始恢复 |
+| `RECORD_APP_AI_ADAPTIVE` | 1 | 设为 0 时固定使用 `RECORD_APP_AI_INTERVAL`，测试性能时使用 |
+
+温度和时间的默认值是估计的，还没有上板调整。
+
 ### 车牌记录、名单和上传
 
 识别车牌时，录像旁边会多一个 `<名称>_plates.jsonl`，每辆车一行。同一个车牌号在 5 秒内至少识别到 3 次才记录，个别帧认错一个字不影响结果；之后 60 秒没再看到，下次出现才算新的一条。
@@ -233,6 +247,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_v4l2_capture` | 取帧、坏帧、丢帧统计、超时、资源释放、MJPEG 解码 |
 | `test_preprocess` | 格式转换、去行填充、缩放旋转、水印；RGA 失败时改用 CPU |
 | `test_frame_worker` | 共用画面的回收和同步；分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧、卡住时限时放弃 |
+| `test_ai_rate` | AI 检测频率：温度高、处理不过来、录像队列满时减慢，恢复时不来回变化 |
 | `test_preview` | JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止、车牌列表 |
 | `test_ai` | 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理 |
 | `test_plate` | 车牌解码、拉正和 Python 参考实现一致；没有车牌、多个、倾斜、双层、没认出字、识别失败 |
@@ -243,7 +258,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_record_output` | 推流卡住、断开或过几秒才被拒绝，以及麦克风失灵时，本地录像仍然完整；声音时间的推算 |
 | `test_segment_recording` | 分段不丢帧，强制结束后仍能播放，掉帧和丢失声音后音画对齐；需要 ffmpeg 带 libx264、libx265 |
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
-| `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错或卡死时录像完整；需要 ffmpeg 带 libx264 |
+| `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错、过慢或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
 | `test_scripts` | 控制脚本：开始和停止、录像中途失败、断电后恢复、重新配置的条件 |
 | `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |

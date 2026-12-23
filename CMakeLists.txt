@@ -167,6 +167,7 @@ if(JPEG_FOUND)
 
   # 录像主流程。摄像头、编码器和 AI 由使用它的程序选择真实的或测试用的
   add_library(pipeline STATIC
+    src/nodes/AiRateController.cpp
     src/nodes/RecordAppPipeline.cpp
     src/nodes/StageProfiler.cpp
     src/nodes/VideoEncoderNode.cpp

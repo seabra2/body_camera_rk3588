@@ -35,6 +35,7 @@ bool FrameWorker::push(FramePtr frame)
 
     if (!closed_ && queue_.size() >= capacity_) {
         if (when_full_ == WhenFull::Wait) {
+            ++stats_.waits;
             const auto start = std::chrono::steady_clock::now();
             cv_.wait(lock, [this]() { return closed_ || queue_.size() < capacity_; });
             const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - start;

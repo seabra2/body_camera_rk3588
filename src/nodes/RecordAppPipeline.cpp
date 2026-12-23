@@ -1,6 +1,7 @@
 #include "nodes/RecordAppPipeline.hpp"
 
 #include "nodes/AiInferNode.hpp"
+#include "nodes/AiRateController.hpp"
 #include "nodes/AiResultSink.hpp"
 #include "nodes/Env.hpp"
 #include "nodes/FramePool.hpp"
@@ -134,6 +135,22 @@ PlateMonitorConfig makePlateMonitorConfig()
     return plates;
 }
 
+AiRateConfig makeAiRateConfig(std::uint32_t fps, bool plates_enabled)
+{
+    AiRateConfig rate;
+    rate.enabled = envUint("RECORD_APP_AI_ADAPTIVE", 1U) != 0U;
+    rate.base_interval = std::max(1U, envUint("RECORD_APP_AI_INTERVAL", 1U));
+    rate.max_interval = envUint("RECORD_APP_AI_MAX_INTERVAL", fps / 2U);  // 默认最慢每秒检测 2 次
+    rate.hot_c = envUint("RECORD_APP_AI_HOT_C", 80U);
+    rate.cool_c = envUint("RECORD_APP_AI_COOL_C", 72U);
+    if (plates_enabled) {
+        const PlateVoterConfig voter = makePlateMonitorConfig().voter;
+        rate.max_interval =
+            std::min(rate.max_interval, AiRateController::maxIntervalForVotes(fps, voter.window_ms, voter.min_votes));
+    }
+    return rate;
+}
+
 PreviewConfig makePreviewConfig(const DemoPipelineConfig &config)
 {
     PreviewConfig preview;
@@ -198,6 +215,7 @@ private:
     bool openOutput();
     void startCleaner(const std::string &mp4_path);
     bool beginIfRequested();
+    void adjustAiRate(std::int64_t now_ms);
     void markStarted(std::int64_t preroll_ms);
     bool captureFrames();
     bool requiredBranchFailed() const;
@@ -223,7 +241,9 @@ private:
     AiResultSink ai_results_;
     PlateMonitor plates_;
     const bool plates_enabled_ = !envString("RECORD_APP_AI_PLATE_MODEL").empty();
-    const std::uint32_t ai_interval_ = std::max(1U, envUint("RECORD_APP_AI_INTERVAL", 1U));  // 每隔几帧检测一次
+    AiRateController ai_rate_;       // 每隔几帧检测一次
+    std::uint64_t ai_sent_ = 0;      // 送给 AI 的帧数
+    std::uint32_t next_ai_frame_ = 0;
     std::uint32_t ai_failures_ = 0;  // 连续失败次数
     RecordOutput output_;
     StorageCleaner cleaner_;
@@ -371,6 +391,7 @@ bool RecordApp::openAi()
         plates_.open(makePlateMonitorConfig());
     }
     ai_opened_ = true;
+    ai_rate_ = AiRateController(makeAiRateConfig(config_.fps, plates_enabled_));
     status_.ai_result_path = ai_results_.path();
     ai_branch_.start([this](const media::MediaFrame &frame, bool) {
         const std::int64_t start_ms = StageProfiler::nowMs();
@@ -478,6 +499,25 @@ void RecordApp::markStarted(std::int64_t preroll_ms)
     status_.preroll_ms = preroll_ms;
 }
 
+// 大约每秒一次。板子太热或处理不过来时少检测几帧，把资源留给录像
+void RecordApp::adjustAiRate(std::int64_t now_ms)
+{
+    if (!ai_opened_ || standby_) {
+        return;
+    }
+    AiRateController::Sample sample;
+    sample.time_ms = now_ms;
+    sample.temperature_c = highestTemperatureC();
+    sample.ai_sent = ai_sent_;
+    sample.ai_dropped = ai_branch_.stats().dropped;
+    sample.record_waits = record_branch_.stats().waits;
+    const std::uint32_t before = ai_rate_.interval();
+    if (ai_rate_.update(sample)) {
+        std::printf("record_app: ai interval %u -> %u reason=%s temperature_c=%.1f\n", before, ai_rate_.interval(),
+                    ai_rate_.reason()[0] ? ai_rate_.reason() : "recovered", sample.temperature_c);
+    }
+}
+
 bool RecordApp::requiredBranchFailed() const
 {
     return record_branch_.failed() || (preview_only_ && preview_branch_.failed()) || (ai_strict_ && ai_branch_.failed());
@@ -540,8 +580,9 @@ bool RecordApp::captureFrames()
         if (preview_opened_) {
             preview_branch_.push(frame);
         }
-        if (ai_opened_ && !standby_ && i % ai_interval_ == 0U) {
-            ai_branch_.push(frame);
+        if (ai_opened_ && !standby_ && i >= next_ai_frame_) {
+            next_ai_frame_ = i + ai_rate_.interval();
+            ai_sent_ += ai_branch_.push(frame) ? 1U : 0U;
         }
         const std::int64_t now_ms = StageProfiler::nowMs();
         profiler_.recordStage("fanout", fanout_ms, now_ms);
@@ -553,6 +594,7 @@ bool RecordApp::captureFrames()
                 control_started_ms > 0 ? std::max<std::int64_t>(0, capture_started_ms_ - control_started_ms) : 0;
         }
         if (i == 0U || was_standby != standby_ || now_ms - last_status_ms >= 1000) {
+            adjustAiRate(now_ms);
             updateStatus("running", "capturing",
                          preview_only_ ? "空闲预览中" : standby_ ? "待机中，正在预录" : "录像中");
             last_status_ms = now_ms;
@@ -696,6 +738,8 @@ void RecordApp::updateStatus(const char *state, const char *startup_state, const
                                           : "";
     if (ai_opened_) {
         status_.ai_status = ai_branch_.failed() ? "unavailable" : "ok";
+        status_.ai_interval = ai_branch_.failed() ? 0U : ai_rate_.interval();
+        status_.ai_slow_reason = ai_branch_.failed() ? "" : ai_rate_.reason();
     }
     status_.audio_status = output_.audioStatus();
     status_.rtsp_status = output_.rtspStatus();

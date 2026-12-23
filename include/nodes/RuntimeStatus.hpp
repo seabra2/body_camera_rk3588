@@ -30,6 +30,8 @@ struct RuntimeStatus {
     std::string camera_status = "ok";
     std::string preview_status = "disabled";  // disabled / ok / unavailable，ai_status 相同
     std::string ai_status = "disabled";
+    std::uint32_t ai_interval = 0;  // 现在每隔几帧检测一次，0 表示没有运行 AI
+    std::string ai_slow_reason;     // 检测频率降低的原因，空表示没有降低，见 AiRateController
     std::string audio_status = "disabled";
     std::string rtsp_status = "disabled";
 
@@ -67,6 +69,9 @@ struct RuntimeStatus {
     // 先写临时文件再改名，读取方不会看到写了一半的内容
     bool writeTo(const std::string &path) const;
 };
+
+// 各温度传感器中的最高值，读不到时返回 -1
+double highestTemperatureC();
 
 // 需要时创建文件所在的目录
 bool ensureParentDir(const std::string &path);

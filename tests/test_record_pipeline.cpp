@@ -161,6 +161,7 @@ public:
                 ::setenv("RECORD_APP_AI_PLATE_MODEL", (dir_ + "/reader.rknn").c_str(), 1);
                 ::setenv("RECORD_APP_AI_RESULT_PATH", results().c_str(), 1);
                 ::setenv("RECORD_APP_AI_INTERVAL", "1", 1);
+                ::setenv("RECORD_APP_AI_ADAPTIVE", "0", 1);  // 车在第几次检测时出现是固定的，频率不能变
                 g_fake_rknn.putPlate(1, 1, 20, 20, 0.6F, 0.3F, 0.9F, false, {-1, -0.4F, 1, -0.4F, 1, 0.4F, -1, 0.4F});
                 const FakeRknn::Reading car{{1, 0, 52, 0, 43, 0, 44, 0, 45, 0, 46, 0, 47}, 1};
                 g_fake_rknn.readings.assign(1000, car);
@@ -383,6 +384,17 @@ void testNpuHangs()
     CHECK(app.field("state") == "stopped" && app.field("last_record_result") == "completed");
     CHECK(app.field("ai_status") == "unavailable");
     CHECK(videoFrames(app.segment()) == 75 && decodeErrors(app.segment()).empty());
+}
+
+// NPU 处理不过来：检测频率自动降低，录像不受影响
+void testAiSlowsDown()
+{
+    const App app("ai_slows_down", 150, 0, Ai::NpuHangs);
+    CHECK(waitUntil([&]() { return app.field("ai_slow_reason") == "ai_busy"; }));
+    CHECK(std::atoi(app.field("ai_interval").c_str()) >= 2);
+    CHECK(app.stop(0) == 0);
+    CHECK(readText(app.file("log")).find("ai interval 1 -> 2 reason=ai_busy") != std::string::npos);
+    CHECK(videoFrames(app.segment()) == 150 && decodeErrors(app.segment()).empty());
 }
 
 // 边录像边识别车牌
@@ -659,7 +671,7 @@ int main()
     }
 
     std::fflush(stdout);
-    for (const auto test : {testNormalRecording, testDirectEncode, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs,
+    for (const auto test : {testNormalRecording, testDirectEncode, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs, testAiSlowsDown,
                             testPlates, testPlateReaderFails, testPassingCar, testPassingCarAfterPreroll}) {
         const pid_t pid = ::fork();
         if (pid == 0) {

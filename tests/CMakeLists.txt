@@ -17,6 +17,7 @@ endfunction()
 add_unit_test(test_config test_config.c LINK demo_config v4l2_capture)
 add_unit_test(test_frame_worker test_frame_worker.cpp LINK frame_worker)
 add_unit_test(test_record_output test_record_output.cpp LINK output)
+add_unit_test(test_ai_rate test_ai_rate.cpp ${CMAKE_SOURCE_DIR}/src/nodes/AiRateController.cpp)
 add_unit_test(test_storage_cleaner test_storage_cleaner.cpp LINK storage)
 add_unit_test(test_record_panel test_record_panel.cpp LINK record_panel)
 # 以下两项需要真实的 ffmpeg，带 libx264 和 libx265

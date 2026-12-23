@@ -30,6 +30,7 @@ public:
         std::uint64_t processed = 0;
         std::uint64_t dropped = 0;
         std::size_t max_depth = 0;
+        std::uint64_t waits = 0;   // 采集线程因队列满而等待的次数
         double max_wait_ms = 0.0;  // 采集线程因队列满而等待的最长时间
     };
 
