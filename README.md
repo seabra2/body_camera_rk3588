@@ -154,8 +154,8 @@ make test_frame_worker     # 分支队列：满时等待或丢最旧帧、失败
 make test_preview          # JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止
 make test_ai               # 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理
 make test_record_panel     # 按键控制录像和标记重点、自动待机、状态对应的灯、脚本失败或卡住、状态文件损坏
-make test_frontend         # Qt 界面：开始和停止的顺序、脚本卡住、状态文件损坏、预览重连，需要 Qt5
-make test_record_output    # 推流卡住或断开、麦克风失灵时，本地录像仍然完整；声音时间的推算
+make test_frontend         # Qt 界面：开始和停止的顺序、重点标记、待机预录、选择 USB 摄像头、脚本卡住、状态文件损坏、预览重连，需要 Qt5
+make test_record_output    # 推流卡住、断开或过几秒才被拒绝，以及麦克风失灵时，本地录像仍然完整；声音时间的推算
 make test_segment_recording  # 用真实的 ffmpeg（带 libx264、libx265）：分段不丢帧，强制结束后仍能播放，掉帧和丢失声音后音画对齐
 MEDIAMTX=<mediamtx 程序路径> make test_segment_recording  # 可选：向真正的 RTSP 服务器推流，程序要自己下载
 make test_ts_writer        # MPEG-TS 打包：包结构、时间戳、掉帧和超长录像，需要 ffmpeg 带 libx264、libx265
