@@ -55,6 +55,7 @@ env:
   RECORD_APP_STOP_TIMEOUT_SEC=$STOP_TIMEOUT_SEC   超过这么久没停下来就再发一次 SIGTERM
   RECORD_APP_SETTINGS_FILE=/etc/default/body-camera   设置文件，可以写这里的所有环境变量；已有的环境变量优先
   RECORD_APP_PREVIEW_ENABLE=0              关闭预览。默认打开，640x360、10 帧/秒，只监听本机
+  RECORD_APP_LOOP_MIN_FREE_MB=2048         剩余空间少于这么多 MB 时，删除录像目录中最旧的、没有标重点的分段。0 表示不删除
   其余与 run_record_app_live_mux.sh 相同
 EOF_USAGE
 }
@@ -173,6 +174,12 @@ set_defaults() {
   export RECORD_APP_PREVIEW_FPS="${RECORD_APP_PREVIEW_FPS:-10}"
   if [[ -z "${RECORD_APP_PREVIEW_WIDTH:-}${RECORD_APP_PREVIEW_HEIGHT:-}" ]]; then
     export RECORD_APP_PREVIEW_WIDTH=640 RECORD_APP_PREVIEW_HEIGHT=360
+  fi
+  # 写满后录像会停，所以默认循环覆盖
+  export RECORD_APP_LOOP_MIN_FREE_MB="${RECORD_APP_LOOP_MIN_FREE_MB:-2048}"
+  if [[ ! "$RECORD_APP_LOOP_MIN_FREE_MB" =~ ^[0-9]{1,9}$ ]]; then
+    echo "record_app_control: RECORD_APP_LOOP_MIN_FREE_MB must be a number, using 2048: $RECORD_APP_LOOP_MIN_FREE_MB" >&2
+    RECORD_APP_LOOP_MIN_FREE_MB=2048
   fi
 }
 

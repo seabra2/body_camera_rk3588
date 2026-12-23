@@ -18,6 +18,8 @@
 #RECORD_APP_OSD_ENABLE=1
 # 录像中途崩溃后，最多连续重试几次，0 表示不重试
 #RECORD_APP_RESTART_MAX=5
+# 剩余空间少于这么多 MB 时，删除录像目录中最旧的、没有标重点的分段；设为 0 不删除，写满后录像会停止
+#RECORD_APP_LOOP_MIN_FREE_MB=2048
 # 给界面看的预览，默认打开，只有本机能访问；设为 0 关闭
 #RECORD_APP_PREVIEW_ENABLE=1
 

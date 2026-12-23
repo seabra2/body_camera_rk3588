@@ -496,6 +496,20 @@ test_osd() {
   check '"$ROOT/scripts/preview_only_control.sh" stop >/dev/null'
 }
 
+# 循环覆盖：通过控制脚本录像和待机时默认打开，可以关闭；直接运行录像脚本时不打开
+test_loop() {
+  local command
+  loop() { field RECORD_APP_LOOP_MIN_FREE_MB "$ROOT/used_env.json"; }
+  export RECORD_APP_RECORD_MODE=manual
+  for command in start standby; do
+    check 'control $command && wait_until "[[ \$(field state) =~ running|standby ]]" && [[ "$(loop)" == 2048 ]] && control stop'
+    check 'RECORD_APP_LOOP_MIN_FREE_MB=0 control $command && wait_until "[[ \$(field state) =~ running|standby ]]" && [[ "$(loop)" == 0 ]] && control stop'
+  done
+  check 'RECORD_APP_LOOP_MIN_FREE_MB=4G control start && grep -q "using 2048: 4G" "$ROOT/output"'
+  check 'wait_until "[[ \$(field state) == running ]]" && [[ "$(loop)" == 2048 ]] && control stop'
+  check 'RECORD_APP_RECORD_MODE=duration VERIFY=0 "$ROOT/scripts/run_record_app_live_mux.sh" base 1 >"$ROOT/output" 2>&1 && [[ "$(loop)" == None ]]'
+}
+
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
 test_start_failure() {
   local old="$ROOT/media/old.mp4"
@@ -656,7 +670,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(resume resume_gives_up autostart camera_params settings osd manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script build preview)
+tests=(resume resume_gives_up autostart camera_params settings osd loop manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script build preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

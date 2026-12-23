@@ -44,7 +44,7 @@ flowchart LR
 | 时间水印 | 默认显示时间和设备编号，录像、预览和推流都有。单元测试通过，未上板 |
 | 有声 MP4 | 已实现，按采集时间封装，掉帧或丢失声音后仍然对齐；在电脑上用假麦克风和真实 ffmpeg 验证过，未上板。麦克风和摄像头自身的延迟未测量，可用 `AUDIO_OFFSET_MS` 修正 |
 | 分段录像，中断后仍可播放 | 默认 3 分钟一段，每秒写盘一次；在电脑上用真实 ffmpeg 和强制结束进程验证过，未验证真正断电，未上板 |
-| 循环覆盖和重点标记 | 空间不足时删除最旧的分段，标记为重点的不删；默认关闭，用 `RECORD_APP_LOOP_MIN_FREE_MB` 开启。单元测试通过，未上板 |
+| 循环覆盖和重点标记 | 空间不足时删除最旧的分段，标记为重点的不删；按键、Qt 界面和 `record_app_control.sh` 开始的录像默认打开。单元测试通过，未上板 |
 | 预录 | 待机时在内存中保留最近几秒，开始录像时写在开头；默认不启用。用假摄像头和真实 ffmpeg 测试通过，未上板 |
 | HTTP MJPEG 预览 | 已实现，待上板验证；浏览器和 Qt 界面共用 |
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
@@ -116,7 +116,7 @@ RECORD_APP_CAPTURE_DEVICE=/dev/video<编号> bash scripts/run_record_app_live_mu
 # 每段 60 秒；默认 180 秒，设为 0 表示不分段
 RECORD_APP_SEGMENT_SEC=60 bash scripts/run_record_app_live_mux.sh base 150
 
-# 剩余空间不足 2 GB 时，自动删除 media/test_output/ 中最旧的分段（默认不删除）
+# 剩余空间不足 2 GB 时，自动删除 media/test_output/ 中最旧的分段（直接运行这个脚本时默认不删除）
 RECORD_APP_LOOP_MIN_FREE_MB=2048 bash scripts/run_record_app_live_mux.sh base 60
 
 # 查看全部模式和环境变量
@@ -130,6 +130,8 @@ bash scripts/run_record_app_live_mux.sh help
 按键、Qt 界面和命令行都通过 `record_app_control.sh` 录像，使用同一个设置文件 `/etc/default/body-camera`，安装开机自启时会生成，里面有车牌识别和名单的示例。每行写一项“环境变量=值”；已有的环境变量优先，所以界面选择的分辨率和摄像头仍然有效。没有这个文件或某一行写错时，提示后按默认值录像。
 
 这样开始的录像默认打开预览（640×360、10 帧/秒），供 Qt 界面显示，用 `RECORD_APP_PREVIEW_ENABLE=0` 关闭。命令行和按键开始时预览只监听 `127.0.0.1`；要在别的电脑上看，设置 `RECORD_APP_PREVIEW_BIND=0.0.0.0`，但它没有密码，只能在可信网络中使用。
+
+**这样开始的录像默认会删除旧录像**：剩余空间不足 2048 MB 时，从录像目录（默认 `media/test_output/`）里最旧的、没有标重点的分段开始删，否则写满后录像会停止。用 `RECORD_APP_LOOP_MIN_FREE_MB` 修改，设为 0 则不删除。
 
 需要预录时，先待机再开始。待机期间摄像头和编码器一直工作，不写文件；`start` 之后，录像开头会带上之前的几秒：
 
@@ -289,7 +291,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
 | `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错、过慢或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
-| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、录像时不编译、编译脚本、读取设置文件、水印的设置、安装开机自启、设置摄像头参数 |
+| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、录像时不编译、编译脚本、读取设置文件、水印的设置、循环覆盖的默认值、安装开机自启、设置摄像头参数 |
 | `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
