@@ -50,7 +50,7 @@ flowchart LR
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
 | 车牌识别 | 检测车牌、拉正后读出车牌号和颜色，支持双层车牌；逐帧输出到 JSONL。单元测试通过，用真实模型在电脑上核对过，未上板；模型要自己转换 |
 | 车牌记录和名单比对 | 多帧投票，一辆车一条记录，可以查到在哪个录像的第几秒；命中名单时自动标记重点、Qt 界面显示红色提示、指示灯闪烁。用假的 NPU 和真实 ffmpeg 测试通过，未上板 |
-| 车牌上传 | 独立进程，断网时留在本地，恢复后补传，后台按编号去重；自带测试后台。在电脑上测试过断网、后台卡住和强制结束，未上板。字段名参考 GA/T 1400，没有按标准编码，不能直接对接标准平台 |
+| 车牌上传 | 独立进程，断网时留在本地，恢复后补传，后台按编号去重；自带测试后台。在电脑上测试过断网、后台卡住和强制结束，未上板。字段名参考 GA/T 1400，没有按标准编码，不能直接对接标准平台。可以和推流使用同一台服务器 |
 | 4K30 | 实验性，未验证，未开放 |
 | RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 RTSP 服务器 MediaMTX v1.23.0 验证过正常观看、服务器重启、卡住和密码错误，未上板，也没有在真实网络中验证 |
 | 实体按键和指示灯 | 驱动和应用已写完，编译和单元测试已通过，未上板 |
@@ -230,12 +230,9 @@ USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
 
 # 查一个车牌在哪个录像的第几秒；--hits 只列出命中名单的
 python3 scripts/find_plate.py 京A12345
-
-# 在电脑上启动测试后台，在板子上启动上传程序；上传程序可以一直开着，不影响录像
-python3 tools/plate_server.py --db plates.db --bind 0.0.0.0
-python3 scripts/plate_uploader.py --url http://<电脑IP>:18080/VIID/MotorVehicles --device-id cam01
-curl -G http://<电脑IP>:18080/plates --data-urlencode plate=京A12345
 ```
+
+上传到后台的方法见下面的“视频和车牌发到同一台服务器”。
 
 命中时，车出现过的分段（以及第一次命中时的前一段）会标记为重点，Qt 界面在预览画面上方显示车牌、原因和时间（留到录像结束，有新的命中就换成新的），录像灯和错误灯交替闪 5 秒。
 
@@ -247,6 +244,35 @@ curl -G http://<电脑IP>:18080/plates --data-urlencode plate=京A12345
 | `RECORD_APP_PLATE_REPEAT_SEC` | 60 | 这么久没再看到，下次出现算新的一条 |
 
 这些默认值是估计的，还没有用实拍视频调整过。
+
+### 视频和车牌发到同一台服务器
+
+实时视频和车牌记录分两路发送，用同一台服务器上的两个程序接收：
+
+| 内容 | 服务器上的程序 | 端口 | 断网时 |
+|---|---|---|---|
+| 实时视频和声音（RTSP） | [MediaMTX](https://github.com/bluenviron/mediamtx)，要自己下载 | 8554 | 丢掉这段时间的画面，恢复后自动重连；本地 MP4 不受影响 |
+| 车牌记录（HTTP） | `tools/plate_server.py`，测试用 | 18080 | 留在板子上，恢复后补传 |
+
+```bash
+# 服务器：两个程序各开一个终端，MediaMTX 用自带的默认配置
+./mediamtx
+python3 tools/plate_server.py --db plates.db --bind 0.0.0.0
+
+# 板子：两个地址填同一台服务器的 IP。先设置推流地址，再用脚本或 Qt 界面开始录像
+export RECORD_APP_RTSP_URL=rtsp://<服务器IP>:8554/live
+RECORD_APP_RECORD_MODE=manual bash scripts/record_app_control.sh start   # 识别车牌时加上前面的环境变量
+# 另开一个终端启动上传程序，可以一直开着，不影响录像
+python3 scripts/plate_uploader.py --url http://<服务器IP>:18080/VIID/MotorVehicles --device-id cam01
+
+# 任意一台电脑：看实时画面，查车牌
+ffplay -rtsp_transport tcp rtsp://<服务器IP>:8554/live
+curl -G http://<服务器IP>:18080/plates --data-urlencode plate=京A12345
+```
+
+服务器默认不保存视频，事后回看用板子上的 MP4。两个程序默认都没有密码，只能在可信网络中使用。
+
+在电脑上验证过两路同时工作：同一台虚拟机运行 MediaMTX v1.23.0（默认配置）和 `plate_server.py`，用 ffmpeg 代替录像程序推 20 秒 720p30 H.264 和 AAC，同时上传 5 条编造的车牌，中途停掉车牌后台约 6 秒。5 条全部收到，没有重复；观看端的画面没有中断。没有上板，也没有在真实网络中验证。
 
 ## 测试
 
