@@ -11,25 +11,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SELF="$ROOT_DIR/scripts/record_app_control.sh"
 
-# 读取设置文件，这样按键、界面和命令行开始的录像使用同样的设置。已有的环境变量优先，所以界面选择的分辨率
-# 和摄像头仍然有效。不用 source，免得执行文件中的命令。读不出来时按默认值录像。
-# 停止和查询也要读：文件中可能改了状态文件的位置。
-load_settings() {
-  local item options=(--quiet) device_given="${RECORD_APP_CAPTURE_DEVICE+1}"
-  [[ "$1" != start && "$1" != standby ]] || options=()
-  while IFS= read -r -d '' item; do
-    [[ -v "${item%%=*}" ]] || export "${item?}" || true
-  done < <(python3 "$ROOT_DIR/scripts/read_settings.py" "${options[@]}" "${RECORD_APP_SETTINGS_FILE:-/etc/default/body-camera}")
-
-  # 文件中的摄像头是给 RECORD_PANEL_MODE 用的。界面选了另一类摄像头时，不能拿来用
-  if [[ "$1" == start || "$1" == standby ]] && [[ -z "$device_given" && -n "${RECORD_APP_CAPTURE_DEVICE:-}" ]]; then
-    if [[ "$2" == usb && "${RECORD_PANEL_MODE:-base}" != usb || "$2" != usb && "${RECORD_PANEL_MODE:-base}" == usb ]]; then
-      echo "record_app_control: mode=$2, ignored the camera for mode=$RECORD_PANEL_MODE in settings"
-      unset RECORD_APP_CAPTURE_DEVICE
-    fi
-  fi
-}
-[[ "${1:-status}" == supervise ]] || load_settings "${1:-status}" "${2:-base}" # 监护进程继承了 start 的环境变量
+# shellcheck source=scripts/settings.sh
+source "$ROOT_DIR/scripts/settings.sh"
+case "${1:-status}" in
+  start | standby) load_settings "${2:-base}" ;;
+  supervise) ;; # 继承了 start 的环境变量
+  *) load_settings ;;
+esac
 
 CONTROL_DIR="${RECORD_APP_CONTROL_DIR:-$ROOT_DIR/logs/record_app_control}"
 PID_FILE="$CONTROL_DIR/record_app.pid"
@@ -49,8 +37,8 @@ export RECORD_APP_STATUS_PATH="${RECORD_APP_STATUS_PATH:-$ROOT_DIR/media/test_ou
 
 usage() {
   cat >&2 <<EOF_USAGE
-usage: $0 start [base|osd|rga720|rga720-osd|usb] [seconds]
-       $0 standby [base|osd|rga720|rga720-osd|usb]
+usage: $0 start [base|rga720|usb] [seconds]
+       $0 standby [base|rga720|usb]
                     待机：摄像头和编码器一直工作，在内存中保留最近几秒。之后用相同的模式 start，
                     录像开头会带上这几秒。这样开始的录像总是录到 stop 为止
        $0 stop      停止录像或待机

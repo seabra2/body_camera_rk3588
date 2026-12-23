@@ -23,6 +23,11 @@ control() {
   "$ROOT/scripts/record_app_control.sh" "$@" >"$ROOT/output" 2>&1
 }
 
+# 录像程序实际使用的配置项，写了多次时以最后一次为准
+conf() {
+  grep "^$1=" "$ROOT/used.conf" | tail -n 1
+}
+
 wait_until() {
   for _ in {1..100}; do
     eval "$1" && return 0
@@ -186,11 +191,11 @@ test_manual() {
 
 # 定时录像：自己结束，不需要停止命令
 test_duration() {
-  check 'control start osd 7'
+  check 'control start rga720 7'
   check 'wait_until "[[ \$(field last_record_result) == completed ]]"'
   check '[[ "$(field state)" == stopped ]]'
-  check 'grep -q "^FRAME_COUNT=210$" "$ROOT/used.conf" && grep -q "^OSD_ENABLE=1$" "$ROOT/used.conf"'
-  check '[[ "$(field last_record_path)" == "$ROOT/media/test_output/real_camera_video_camera0_osd_7s_record_app_live_mux.mp4" ]]'
+  check 'grep -q "^FRAME_COUNT=210$" "$ROOT/used.conf" && grep -q "^RGA_ENABLE=1$" "$ROOT/used.conf"'
+  check '[[ "$(field last_record_path)" == "$ROOT/media/test_output/real_camera_video_camera0_rga_720p_7s_record_app_live_mux.mp4" ]]'
   check '[[ ! -e "$ROOT/cmake_calls" ]]'  # 录像时不编译
 }
 
@@ -419,7 +424,6 @@ IQ
 # 设置文件：所有途径开始的录像都读它；已有的环境变量优先；不执行其中的命令；写错了也能录像
 test_settings() {
   used() { field "$1" "$ROOT/used_env.json"; }
-  conf() { grep "^$1=" "$ROOT/used.conf" | tail -n 1; }
   export RECORD_APP_RECORD_MODE=manual
   # 没有文件：提示后用默认值，打开预览但只监听本机
   check 'control start && grep -q "settings: No such file" "$ROOT/output" && wait_until "[[ \$(field state) == running ]]"'
@@ -467,6 +471,29 @@ SETTINGS
   unset RECORD_APP_CAPTURE_DEVICE
   check 'control start usb && wait_until "[[ \$(field state) == running ]]" && [[ "$(conf DEVICE)" == "DEVICE=$ROOT/camera" ]] && control stop'
   check '! control start base && grep -q "not found: /dev/video-camera0" "$ROOT/output"'
+}
+
+# 水印：默认打开；设备编号可以改，字库没有的字符和写错的开关不能影响录像；空闲预览的编号和录像相同
+test_osd() {
+  local run="$ROOT/scripts/run_record_app_live_mux.sh" mode
+  export VERIFY=0
+  for mode in base rga720 usb; do
+    check '"$run" "$mode" 1 >"$ROOT/output" 2>&1'
+    check '[[ "$(conf OSD_ENABLE) $(conf OSD_SHOW_REC) $(conf OSD_DEVICE_ID)" == "OSD_ENABLE=1 OSD_SHOW_REC=0 OSD_DEVICE_ID=CAM-001" ]]'
+  done
+  check 'RECORD_APP_OSD_ENABLE=0 RECORD_APP_DEVICE_ID="JJ-0457 a" "$run" base 1 >"$ROOT/output" 2>&1 && ! grep -q "shown as" "$ROOT/output"'
+  check '[[ "$(conf OSD_ENABLE) $(conf OSD_DEVICE_ID)" == "OSD_ENABLE=0 OSD_DEVICE_ID=JJ-0457 a" ]]'
+  check 'RECORD_APP_OSD_ENABLE=off RECORD_APP_DEVICE_ID="巡逻车#7 $(printf %0300d 0)" "$run" base 1 >"$ROOT/output" 2>&1'
+  check '[[ "$(conf OSD_ENABLE) $(conf OSD_DEVICE_ID)" == "OSD_ENABLE=1 OSD_DEVICE_ID=_7 00000000000000000000000000000" ]]'
+  check 'grep -q "RECORD_APP_OSD_ENABLE must be 0 or 1" "$ROOT/output" && grep -q "shown as" "$ROOT/output"'
+  check '! "$run" osd 1 2>/dev/null && ! "$run" rga720-osd 1 2>/dev/null'
+
+  echo RECORD_APP_DEVICE_ID=JJ-9 >"$ROOT/settings"
+  check 'control start && wait_until "[[ \$(field last_record_result) == completed ]]" && [[ "$(conf OSD_DEVICE_ID)" == OSD_DEVICE_ID=JJ-9 ]]'
+  rm "$ROOT/used.conf"
+  check '"$ROOT/scripts/preview_only_control.sh" start >/dev/null && wait_until "[[ -s \"$ROOT/used.conf\" ]]"'
+  check '[[ "$(conf OSD_DEVICE_ID) $(conf OSD_ENABLE)" == "OSD_DEVICE_ID=JJ-9 OSD_ENABLE=1" ]]'
+  check '"$ROOT/scripts/preview_only_control.sh" stop >/dev/null'
 }
 
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
@@ -629,7 +656,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(resume resume_gives_up autostart camera_params settings manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script build preview)
+tests=(resume resume_gives_up autostart camera_params settings osd manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script build preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

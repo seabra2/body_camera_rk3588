@@ -91,11 +91,12 @@ class UploadTest(unittest.TestCase):
                 file.write(json.dumps(record(number, number in hits), ensure_ascii=False) + "\n")
             file.write(tail)
 
-    def uploader(self, *args):
-        command = [sys.executable, UPLOADER, "--url", "http://127.0.0.1:%d/VIID/MotorVehicles" % self.port, "--device-id",
-                   "cam01", "--dir", self.dir, "--interval", "0.05", "--retry-min", "0.05", "--retry-max", "0.3",
+    def uploader(self, *args, device=("--device-id", "cam01"), env=None):
+        command = [sys.executable, UPLOADER, "--url", "http://127.0.0.1:%d/VIID/MotorVehicles" % self.port, *device,
+                   "--dir", self.dir, "--interval", "0.05", "--retry-min", "0.05", "--retry-max", "0.3",
                    "--timeout", "0.5"]
-        process = subprocess.Popen(command + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(command + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   env={**os.environ, **(env or {})})
 
         def stop():
             if process.poll() is None:
@@ -105,8 +106,8 @@ class UploadTest(unittest.TestCase):
         self.addCleanup(stop)
         return process
 
-    def run_once(self, *args):
-        process = self.uploader("--once", *args)
+    def run_once(self, *args, **options):
+        process = self.uploader("--once", *args, **options)
         output = process.communicate(timeout=20)[0].decode()
         return process.returncode, output
 
@@ -238,6 +239,16 @@ class UploadTest(unittest.TestCase):
             self.write(numbers)
             self.assertEqual(self.run_once()[0], 0)
             self.assertEqual(self.received()[-len(numbers):], self.ids(numbers))
+
+    def test_device_id(self):
+        """没有写 --device-id 时和录像水印用同一个编号。"""
+        self.start_server()
+        for number, (device, value) in enumerate((((), "JJ-9"), ((), ""), (("--device-id", "cam02"), "JJ-9"))):
+            self.write((number,))
+            self.assertEqual(self.run_once(device=device, env={"RECORD_APP_DEVICE_ID": value})[0], 0)
+        with self.server.store.lock:
+            rows = self.server.store.db.execute("SELECT DeviceID FROM plates ORDER BY seq").fetchall()
+        self.assertEqual([row[0] for row in rows], ["JJ-9", "CAM-001", "cam02"])
 
     def test_only_one_uploader(self):
         process = self.uploader()

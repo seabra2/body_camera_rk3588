@@ -38,5 +38,5 @@ cmake --build build --parallel 4 --target fake_producer record_app
 | `RGA_ENABLE`、`RGA_OUTPUT_WIDTH/HEIGHT` | 缩放。用 RGA 硬件需在配置时加 `-DUSE_RGA=ON`；RGA 不可用或连续失败时改用 CPU，输出尺寸不变 |
 | `RGA_CROP_ENABLE`、`RGA_CROP_X/Y/W/H` | 裁剪，再缩放到输出尺寸；数值必须是偶数 |
 | `RGA_ROTATE` | 顺时针旋转 90、180、270 度，不能和裁剪、缩放同时使用 |
-| `OSD_ENABLE` | 叠加时间、设备编号等水印 |
+| `OSD_ENABLE` | 叠加时间、设备编号等水印，这个配置默认关闭 |
 | `PREVIEW_ENABLE`、`PREVIEW_PORT` | HTTP MJPEG 预览 |

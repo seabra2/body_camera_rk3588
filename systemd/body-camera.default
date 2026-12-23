@@ -4,7 +4,7 @@
 # 只能写“键=值”，不能写命令；说明要单独占一行，不能写在值的后面。
 
 # ---------- 按键 ----------
-# 录像模式：base、osd、rga720、rga720-osd、usb
+# 录像模式：base、rga720、usb
 #RECORD_PANEL_MODE=base
 # 空闲时待机，录像开头带上按键之前的几秒，最多 30
 #RECORD_PANEL_PREROLL_SEC=0
@@ -12,6 +12,10 @@
 #RECORD_APP_CAPTURE_DEVICE=/dev/video-camera0
 
 # ---------- 录像 ----------
+# 设备编号，录像水印和车牌上传都用它，每台设备要不同。水印只能显示字母、数字和 - _ . : /，最多 32 个字符
+#RECORD_APP_DEVICE_ID=CAM-001
+# 时间和设备编号的水印，默认打开；设为 0 关闭
+#RECORD_APP_OSD_ENABLE=1
 # 录像中途崩溃后，最多连续重试几次，0 表示不重试
 #RECORD_APP_RESTART_MAX=5
 # 给界面看的预览，默认打开，只有本机能访问；设为 0 关闭

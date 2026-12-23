@@ -3,6 +3,7 @@
 
 用法：
   python3 scripts/plate_uploader.py --url http://<后台地址>:18080/VIID/MotorVehicles --device-id cam01
+没有写 --device-id 时使用环境变量 RECORD_APP_DEVICE_ID，和录像水印上的编号相同。
 
 这是独立的程序，只读取录像目录中的 *_plates.jsonl，所以无论后台卡住、报错还是它自己退出，都不影响录像。
 记录先存进本地的队列文件，收到后台的成功回复才删除：
@@ -23,6 +24,7 @@ import sys
 import threading
 import urllib.parse
 
+DEFAULT_DEVICE_ID = "CAM-001"  # 与 config/ 中的 OSD_DEVICE_ID 相同
 DEFAULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "media", "test_output")
 BATCH = 50  # 连续发送这么多条之后，回头看一次有没有新记录
 REJECTED = (400, 413, 422)  # 后台认为这一条的内容有问题，重传也没有用
@@ -178,7 +180,8 @@ def upload(queue, sender, stop):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--url", required=True, help="后台地址")
-    parser.add_argument("--device-id", required=True, help="设备编号，后台用它区分是哪台记录仪")
+    parser.add_argument("--device-id", default=os.environ.get("RECORD_APP_DEVICE_ID") or DEFAULT_DEVICE_ID,
+                        help="设备编号，后台用它区分是哪台记录仪。默认取自环境变量 RECORD_APP_DEVICE_ID")
     parser.add_argument("--dir", default=DEFAULT_DIR, help="录像目录")
     parser.add_argument("--queue", help="队列文件，默认是录像目录中的 plate_upload.db")
     parser.add_argument("--max-pending", type=int, default=10000, help="队列最多保留多少条，默认 10000")

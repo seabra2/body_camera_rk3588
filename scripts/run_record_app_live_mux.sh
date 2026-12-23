@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/settings.sh
+source "$ROOT_DIR/scripts/settings.sh"
 MODE="${1:-base}"
 DURATION="${2:-10}"
 RECORD_MODE="${RECORD_APP_RECORD_MODE:-duration}"
@@ -19,12 +21,10 @@ fail() {
 
 usage() {
   cat >&2 <<EOF_USAGE
-usage: $0 [base|osd|rga720|rga720-osd|usb] [seconds]
+usage: $0 [base|rga720|usb] [seconds]
 
   base        1080p30
-  osd         加水印
   rga720      缩放到 720p
-  rga720-osd  缩放到 720p 并加水印
   usb         USB 摄像头 720p30，用 RECORD_APP_CAPTURE_DEVICE 指定设备
 
 env（没有设置的项使用 config/ 中对应的配置）:
@@ -37,6 +37,8 @@ env（没有设置的项使用 config/ 中对应的配置）:
   RECORD_APP_VIDEO_WIDTH、_HEIGHT、_FPS、_BITRATE_KBPS、_GOP、_PIXFMT
   RECORD_APP_PREVIEW_ENABLE=1                 网页预览，另有 _BIND、_PORT、_WIDTH、_HEIGHT、_FPS
   RECORD_APP_RTSP_URL=rtsp://host:8554/live   同时推流
+  RECORD_APP_OSD_ENABLE=0                     不加水印。默认在左上角显示时间和设备编号
+  RECORD_APP_DEVICE_ID=CAM-001                设备编号，水印和车牌上传都用它。水印只能显示字母、数字和 - _ . : /，最多 32 个字符
   RECORD_APP_DISABLE_AUDIO=1                  不录声音
   RECORD_APP_PLATE_WATCHLIST=<文件.csv>       识别车牌时比对的名单，每行“车牌号,原因”。启用方法见 README
   AUDIO_DEVICE=plughw:CARD=rockchipes8388,DEV=0
@@ -47,9 +49,7 @@ EOF_USAGE
 
 case "$MODE" in
   base) config="real_camera_video_camera0.conf" ;;
-  osd) config="real_camera_video_camera0_osd.conf" ;;
   rga720) config="real_camera_video_camera0_rga_720p.conf" ;;
-  rga720-osd) config="real_camera_video_camera0_rga_720p_osd.conf" ;;
   usb) config="usb_camera_720p.conf" ;;
   *)
     usage
@@ -99,6 +99,7 @@ override PREVIEW_PORT "${RECORD_APP_PREVIEW_PORT:-}"
 override PREVIEW_WIDTH "${RECORD_APP_PREVIEW_WIDTH:-}"
 override PREVIEW_HEIGHT "${RECORD_APP_PREVIEW_HEIGHT:-}"
 override PREVIEW_FPS "${RECORD_APP_PREVIEW_FPS:-}"
+osd_config >>"$runtime_config"
 if [[ "$RECORD_MODE" == manual ]]; then
   override FRAME_COUNT 0
 else

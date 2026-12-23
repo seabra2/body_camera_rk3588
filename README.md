@@ -41,6 +41,7 @@ flowchart LR
 |---|---|
 | 1080p30 / 720p30 录像 | 已实现，待上板验证；产品配置中仅开放这两档 |
 | USB 摄像头（MJPEG）720p30 | 代码已接入，只在电脑上用模拟摄像头验证过，未用真实摄像头和开发板验证；可以在界面中选择 |
+| 时间水印 | 默认显示时间和设备编号，录像、预览和推流都有。单元测试通过，未上板 |
 | 有声 MP4 | 已实现，按采集时间封装，掉帧或丢失声音后仍然对齐；在电脑上用假麦克风和真实 ffmpeg 验证过，未上板。麦克风和摄像头自身的延迟未测量，可用 `AUDIO_OFFSET_MS` 修正 |
 | 分段录像，中断后仍可播放 | 默认 3 分钟一段，每秒写盘一次；在电脑上用真实 ffmpeg 和强制结束进程验证过，未验证真正断电，未上板 |
 | 循环覆盖和重点标记 | 空间不足时删除最旧的分段，标记为重点的不删；默认关闭，用 `RECORD_APP_LOOP_MIN_FREE_MB` 开启。单元测试通过，未上板 |
@@ -76,7 +77,7 @@ flowchart LR
 
 ## 快速开始
 
-在开发板上运行，需要 `git`、`gcc`/`g++`、`make`、`cmake`（3.16 或更新）、`pkg-config`、`libjpeg` 开发包、`ffmpeg` 和 `alsa-utils`；使用 `rga720*` 模式还需要 `librga`。
+在开发板上运行，需要 `git`、`gcc`/`g++`、`make`、`cmake`（3.16 或更新）、`pkg-config`、`libjpeg` 开发包、`ffmpeg` 和 `alsa-utils`；使用 `rga720` 模式还需要 `librga`。
 
 ```bash
 # 1. 检查摄像头、声卡等硬件；默认节点和声卡名不一定适合你的板子，不一致时用
@@ -123,6 +124,8 @@ bash scripts/run_record_app_live_mux.sh help
 ```
 
 后台启停使用 `scripts/record_app_control.sh start|stop|status`。录像默认分段保存为 `<名称>_part000.mp4`、`<名称>_part001.mp4`……。录像过程中执行 `record_app_control.sh mark`，会把当前分段和前一段标记为重点。录像结束后，旁边会生成 `<名称>.json`，记录实际帧率、编码和写盘耗时等信息；状态和日志分别在 `media/test_output/record_app_status.json` 和 `logs/record_app_control/`。
+
+录像默认在左上角加水印，显示时间和设备编号，用 `RECORD_APP_OSD_ENABLE=0` 关闭。编号用 `RECORD_APP_DEVICE_ID` 设置，默认 `CAM-001`，车牌上传也用它。水印只能显示字母、数字、空格和 `- _ . : /`，其他字符显示成下划线，最多 32 个字符；上传的编号不变。
 
 按键、Qt 界面和命令行都通过 `record_app_control.sh` 录像，使用同一个设置文件 `/etc/default/body-camera`，安装开机自启时会生成，里面有车牌识别和名单的示例。每行写一项“环境变量=值”；已有的环境变量优先，所以界面选择的分辨率和摄像头仍然有效。没有这个文件或某一行写错时，提示后按默认值录像。
 
@@ -286,7 +289,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
 | `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错、过慢或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
-| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、录像时不编译、编译脚本、读取设置文件、安装开机自启、设置摄像头参数 |
+| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、录像时不编译、编译脚本、读取设置文件、水印的设置、安装开机自启、设置摄像头参数 |
 | `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
