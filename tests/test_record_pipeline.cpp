@@ -4,6 +4,7 @@
 #include "fake_rknn.hpp"
 #include "media/AnnexB.hpp"
 #include "nodes/RecordAppPipeline.hpp"
+#include "nodes/VideoEncoderNode.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -48,6 +49,7 @@ struct Shared {
 };
 Shared *g_shared = nullptr;
 std::string g_dir;
+int g_encoder_limited_range = -1;  // 打开编码器时收到的亮度范围
 std::vector<Bytes> g_frames;  // 编好的画面，每 30 帧一个关键帧
 
 #define CHECK(condition)                                                     \
@@ -377,6 +379,20 @@ void testDirectEncode()
 }
 
 // NPU 永远不返回：录像完整，程序仍能自己退出，否则摄像头一直被占用，下一次录像开始不了
+// 画面的亮度范围要传给编码器
+void testVideoRange()
+{
+    DemoPipelineConfig config{};
+    media::MediaFrame format;
+    nodes::VideoEncoderNode node;
+    format.width = kWidth;
+    format.height = kHeight;
+    for (const bool limited : {true, false}) {
+        format.limited_range = limited;
+        CHECK(node.open(config, format) && (g_encoder_limited_range != 0) == limited);
+    }
+}
+
 void testNpuHangs()
 {
     const App app("npu_hangs", 75, 0, Ai::NpuHangs);
@@ -576,6 +592,7 @@ const char *mpp_encoder_codec_name(MppEncoderCodec)
 int mpp_encoder_open(MppEncoder *encoder, const MppEncoderConfig *config)
 {
     encoder->config = *config;
+    g_encoder_limited_range = config->limited_range;
     encoder->buffer_size = 320U * 256U * 3U / 2U;
     encoder->direct_frames = 0;
     return 0;
@@ -671,7 +688,7 @@ int main()
     }
 
     std::fflush(stdout);
-    for (const auto test : {testNormalRecording, testDirectEncode, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs, testAiSlowsDown,
+    for (const auto test : {testNormalRecording, testDirectEncode, testVideoRange, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs, testAiSlowsDown,
                             testPlates, testPlateReaderFails, testPassingCar, testPassingCarAfterPreroll}) {
         const pid_t pid = ::fork();
         if (pid == 0) {

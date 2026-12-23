@@ -22,6 +22,7 @@ typedef struct MppEncoderConfig {
     uint32_t gop;
     uint32_t bitrate;
     uint32_t pixfmt; /* 只支持 V4L2_PIX_FMT_NV12 */
+    int limited_range; /* 亮度是 16～235，0 表示 0～255。写进码流，告诉播放器怎样显示 */
 } MppEncoderConfig;
 
 typedef struct MppEncoder {

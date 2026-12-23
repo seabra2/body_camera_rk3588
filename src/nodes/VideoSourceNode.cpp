@@ -47,6 +47,7 @@ bool VideoSourceNode::open(const DemoPipelineConfig &config)
     format_.height = capture_.height;
     if (capture_.pixfmt == V4L2_PIX_FMT_MJPEG) {
         format_.format = V4L2_PIX_FMT_NV12;
+        format_.limited_range = true;  // 解码时已经换算成 16～235
         format_.stride_y = capture_.width;
         format_.stride_uv = capture_.width;
         format_.size = v4l2_capture_frame_size(capture_.width, capture_.height, V4L2_PIX_FMT_NV12);

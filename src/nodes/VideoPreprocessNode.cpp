@@ -47,6 +47,7 @@ bool VideoPreprocessNode::open(const PreprocessConfig &config, const media::Medi
     format_.stride_uv = format_.width;
     format_.size = nv12Size(format_.width, format_.height);
     format_.format = V4L2_PIX_FMT_NV12;
+    format_.limited_range = source_format.limited_range;
 
     transform_enabled_ = nv12_transform_is_identity(&transform) == 0;
     if (transform_enabled_) {

@@ -190,6 +190,7 @@ MPP_RET mpp_enc_cfg_set_s32(MppEncCfg cfg, const char *name, RK_S32 value)
         {"rc:bps_target", &fake_mpp.bitrate}, {"rc:bps_max", &fake_mpp.bitrate_max},
         {"rc:bps_min", &fake_mpp.bitrate_min}, {"rc:gop", &fake_mpp.gop},
         {"rc:fps_out_num", &fake_mpp.fps}, {"h264:level", &fake_mpp.level},
+        {"prep:range", &fake_mpp.range},
     };
     size_t i;
 

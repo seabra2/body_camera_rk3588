@@ -8,6 +8,7 @@
 #include "min_demo/mpp_frame_memory.h"
 
 #include <errno.h>
+#include <rockchip/mpp_frame.h>
 #include <linux/videodev2.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -268,6 +269,16 @@ static void test_other_settings(void)
         config.fps = levels[i].fps;
         reset();
         CHECK(mpp_encoder_open(&encoder, &config) == 0 && fake_mpp.level == levels[i].level);
+        mpp_encoder_close(&encoder);
+    }
+
+    /* 亮度范围要和画面一致，否则播放时发灰或过黑 */
+    for (i = 0; i < 2U; ++i) {
+        MppEncoderConfig config = make_config(64, 64);
+        config.limited_range = (int)i;
+        reset();
+        CHECK(mpp_encoder_open(&encoder, &config) == 0);
+        CHECK(fake_mpp.range == (i ? MPP_FRAME_RANGE_MPEG : MPP_FRAME_RANGE_JPEG));
         mpp_encoder_close(&encoder);
     }
 

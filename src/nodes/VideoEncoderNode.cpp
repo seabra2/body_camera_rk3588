@@ -59,6 +59,7 @@ bool VideoEncoderNode::open(const DemoPipelineConfig &config, const media::Media
     encoder_config.gop = config.gop;
     encoder_config.bitrate = config.bitrate;
     encoder_config.pixfmt = input_format.format;
+    encoder_config.limited_range = input_format.limited_range ? 1 : 0;
 
     if (mpp_encoder_open(&encoder_, &encoder_config) != 0) {
         return false;

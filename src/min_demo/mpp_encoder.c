@@ -73,7 +73,7 @@ static int apply_config(MppEncoder *encoder, MppCodingType coding)
         {"prep:hor_stride", (RK_S32)encoder->hor_stride},
         {"prep:ver_stride", (RK_S32)encoder->ver_stride},
         {"prep:format", MPP_FMT_YUV420SP},
-        {"prep:range", MPP_FRAME_RANGE_JPEG},
+        {"prep:range", config->limited_range ? MPP_FRAME_RANGE_MPEG : MPP_FRAME_RANGE_JPEG},
         /* 恒定码率，允许在目标值上下 1/16 内浮动 */
         {"rc:mode", MPP_ENC_RC_MODE_CBR},
         {"rc:bps_target", (RK_S32)config->bitrate},

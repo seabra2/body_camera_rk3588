@@ -560,6 +560,7 @@ void testVideoSourceNode()
     std::vector<std::uint8_t> target(source.format().size + 1U, 0x55);
     g_driver.events = {frame(7)};
     CHECK(source.read(got, target.data()) && got.data == target.data() && got.size == source.format().size);
+    CHECK(!got.limited_range);  // NV12 摄像头的亮度范围还不清楚，保持 0～255 的标记
     CHECK(target[0] == 7 && target[got.size - 1U] == 7 && target.back() == 0x55 && g_driver.queued.size() == 4);
 }
 
@@ -723,6 +724,7 @@ void testMjpegSource()
     CHECK(source.format().format == V4L2_PIX_FMT_NV12 && source.format().stride_y == 1280U &&
           source.format().stride_uv == 1280U && source.format().size == 1280U * 720U * 3U / 2U);
     CHECK(source.read(got) && got.seq == 0U && got.pts_ms == 0 && near(byteAt(got.data, 1000), 235));
+    CHECK(source.format().limited_range && got.limited_range);  // 解码后白色是 235，不是 255
     CHECK(got.format == V4L2_PIX_FMT_NV12 && got.width == 1280U && got.height == 720U && got.size == source.format().size);
     CHECK(source.read(got) && got.seq == 1U && got.pts_ms == 99 && near(byteAt(got.data, 1000), 16));
     CHECK(source.capture().stats.frames == 2U && source.capture().stats.corrupt == 3U && source.capture().stats.dropped == 0U);

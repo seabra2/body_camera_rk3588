@@ -23,7 +23,7 @@ typedef struct FakeMpp {
     uint32_t hor_stride, ver_stride;
     size_t buffer_size;
     const uint8_t *input;
-    int bitrate, bitrate_max, bitrate_min, gop, fps, level, coding, header_mode, h264_options;
+    int bitrate, bitrate_max, bitrate_min, gop, fps, level, coding, header_mode, h264_options, range;
 } FakeMpp;
 
 extern FakeMpp fake_mpp;

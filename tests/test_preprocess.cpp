@@ -316,6 +316,13 @@ void testNoTransform()
     CHECK(node.process(input, output) && output.format == V4L2_PIX_FMT_NV12 && output.size == 64U * 32U * 3U / 2U);
     CHECK(*std::max_element(static_cast<std::uint8_t *>(output.data), static_cast<std::uint8_t *>(output.data) + output.size) == 100);
 
+    // 预处理不改变亮度范围，要原样传给编码器
+    media::MediaFrame limited = input;
+    limited.limited_range = true;
+    CHECK(!output.limited_range && !node.format().limited_range);
+    CHECK(node.open({}, limited) && node.format().limited_range);
+    CHECK(node.process(limited, output) && output.limited_range);
+
     // 直接转换到调用方的内存，不写越界
     Bytes target(output.size + 1U, 0x55);
     CHECK(!node.inPlace() && node.process(input, output, target.data()) && output.data == target.data());
