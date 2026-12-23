@@ -54,12 +54,19 @@ bool FrameWorker::push(FramePtr frame)
     return true;
 }
 
-bool FrameWorker::finish()
+bool FrameWorker::finish(int timeout_ms)
 {
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         closed_ = true;
         cv_.notify_all();
+        if (thread_.joinable() && timeout_ms >= 0 &&
+            !cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this]() { return done_; })) {
+            queue_.clear();
+            failed_ = true;
+            timed_out_ = true;
+            return false;
+        }
     }
     if (thread_.joinable()) {
         thread_.join();
@@ -71,6 +78,12 @@ bool FrameWorker::failed() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return failed_;
+}
+
+bool FrameWorker::stuck() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return timed_out_ && !done_;
 }
 
 FrameWorker::Stats FrameWorker::stats() const
@@ -85,6 +98,8 @@ void FrameWorker::run()
     while (true) {
         cv_.wait(lock, [this]() { return closed_ || !queue_.empty(); });
         if (queue_.empty()) {
+            done_ = true;
+            cv_.notify_all();
             return;
         }
         FramePtr frame = std::move(queue_.front());
@@ -106,6 +121,7 @@ void FrameWorker::run()
             failed_ = true;
             closed_ = true;
             queue_.clear();
+            done_ = true;
             cv_.notify_all();
             return;
         }

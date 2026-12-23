@@ -174,6 +174,38 @@ void testFinishWithoutFrames()
     CHECK(count <= 2);
 }
 
+// 处理函数不返回时，finish 到时间就放弃；之后恢复了仍能正常结束
+void testFinishTimesOut()
+{
+    FramePool pool;
+    std::atomic<bool> release{false};
+    std::atomic<int> count{0};
+    FrameWorker worker("stuck", 4, FrameWorker::WhenFull::DropOldest);
+    worker.start([&](const media::MediaFrame &, bool) {
+        ++count;
+        while (!release) {
+            sleepMs(1);
+        }
+        return true;
+    });
+    CHECK(worker.push(makeFrame(pool, 0)));
+    while (count == 0) {
+        sleepMs(1);
+    }
+    CHECK(worker.push(makeFrame(pool, 1)) && !worker.stuck());
+    const Clock::time_point start = Clock::now();
+    CHECK(!worker.finish(100) && msSince(start) >= 100.0 && msSince(start) < 1000.0);
+    CHECK(worker.stuck() && worker.failed() && !worker.push(makeFrame(pool, 2)));
+    release = true;
+    CHECK(!worker.finish() && !worker.stuck() && count == 1);
+
+    FrameWorker normal("normal", 4, FrameWorker::WhenFull::Wait);
+    normal.start([](const media::MediaFrame &, bool) { return true; });
+    CHECK(normal.push(makeFrame(pool, 0)) && normal.finish(5000) && !normal.stuck() && normal.stats().processed == 1);
+    FrameWorker never_started("idle", 1, FrameWorker::WhenFull::Wait);
+    CHECK(never_started.finish(0) && !never_started.stuck());
+}
+
 }  // namespace
 
 int main()
@@ -183,6 +215,7 @@ int main()
     testDropOldestNeverWaits();
     testFailureReleasesBlockedPush();
     testFinishWithoutFrames();
+    testFinishTimesOut();
     std::printf("test_frame_worker: checks=%d failures=%d\nresult=%s\n", g_checks, g_failures,
                 g_failures ? "fail" : "pass");
     return g_failures ? 1 : 0;

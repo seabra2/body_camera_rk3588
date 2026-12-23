@@ -2,8 +2,10 @@
 
 #include "rknn_api.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 FakeRknn g_fake_rknn;
 
@@ -113,6 +115,9 @@ int rknn_inputs_set(rknn_context, uint32_t count, rknn_input inputs[])
 int rknn_run(rknn_context, rknn_run_extend *)
 {
     ++g_fake_rknn.runs;
+    while (g_fake_rknn.hang) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     return fails("rknn_run") ? RKNN_ERR_TIMEOUT : RKNN_SUCC;
 }
 

@@ -150,7 +150,7 @@ USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
 make test_config           # 配置文件：默认值、写错时的提示、自带的配置都能读
 make test_v4l2_capture     # 取帧、坏帧、丢帧统计、超时、资源释放、MJPEG 解码
 make test_preprocess       # 格式转换、去行填充、缩放旋转、水印；RGA 失败时改用 CPU
-make test_frame_worker     # 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧
+make test_frame_worker     # 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧、卡住时限时放弃
 make test_preview          # JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止
 make test_ai               # 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理
 make test_record_panel     # 按键控制录像和标记重点、自动待机、状态对应的灯、脚本失败或卡住、状态文件损坏
@@ -159,7 +159,7 @@ make test_record_output    # 推流卡住、断开或过几秒才被拒绝，以
 make test_segment_recording  # 用真实的 ffmpeg（带 libx264、libx265）：分段不丢帧，强制结束后仍能播放，掉帧和丢失声音后音画对齐
 MEDIAMTX=<mediamtx 程序路径> make test_segment_recording  # 可选：向真正的 RTSP 服务器推流，程序要自己下载
 make test_ts_writer        # MPEG-TS 打包：包结构、时间戳、掉帧和超长录像，需要 ffmpeg 带 libx264、libx265
-make test_record_pipeline  # 整个录像流程：普通录像、待机预录、开始失败，需要 ffmpeg 带 libx264
+make test_record_pipeline  # 整个录像流程：普通录像、待机预录、开始失败、NPU 卡死时仍能退出，需要 ffmpeg 带 libx264
 make test_storage_cleaner  # 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删
 make test_scripts          # 控制脚本：开始和停止、录像中途失败、断电后恢复、重新编译的条件
 bash scripts/build_mpp.sh  # 下一项需要 MPP 头文件

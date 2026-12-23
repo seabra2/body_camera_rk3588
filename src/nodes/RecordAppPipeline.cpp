@@ -178,6 +178,7 @@ struct CaptureStats {
 };
 
 constexpr std::uint32_t kMaxAiFailures = 10;  // AI 连续失败这么多帧就关闭
+constexpr int kBranchStopTimeoutMs = 3000;    // 录像保存完后，预览和 AI 各最多再等这么久
 
 // 录像程序主流程：
 //
@@ -591,10 +592,12 @@ bool RecordApp::finish(bool ok)
         }
     }
     // 录像保存完才等预览和 AI：它们就算卡住，也不会耽误保存
-    preview_branch_.finish();
-    ai_branch_.finish();
+    preview_branch_.finish(kBranchStopTimeoutMs);
+    ai_branch_.finish(kBranchStopTimeoutMs);
+    const bool preview_stuck = preview_branch_.stuck();
+    const bool ai_stuck = ai_branch_.stuck();
     ok = ok && !requiredBranchFailed();
-    if (ai_.stats().frames > 0U) {
+    if (!ai_stuck && ai_.stats().frames > 0U) {
         const AiInferNode::Stats &ai = ai_.stats();
         const auto frames = static_cast<double>(ai.frames);
         std::printf("record_app: ai_summary frames=%llu prepare_avg_ms=%.2f npu_avg_ms=%.2f decode_avg_ms=%.2f\n",
@@ -609,7 +612,9 @@ bool RecordApp::finish(bool ok)
                         static_cast<unsigned long long>(stats.processed), stats.max_depth, stats.max_wait_ms);
         }
     }
-    preview_.close();
+    if (!preview_stuck) {
+        preview_.close();
+    }
 
     if (ok) {
         status_.last_record_result = preview_only_ || standby_ ? "none" : g_stop_requested ? "stopped" : "completed";
@@ -620,6 +625,14 @@ bool RecordApp::finish(bool ok)
         status_.error_code = preview_only_ ? "PREVIEW_ONLY_FAILED" : "RECORD_APP_FAILED";
         status_.error_message = preview_only_ ? "preview-only 采集或预览失败" : "record_app 采集或封装失败";
         updateStatus("error", "failed", preview_only_ ? "空闲预览失败" : "录像失败");
+    }
+    if (preview_stuck || ai_stuck) {
+        // 卡住的线程还在使用本对象，不能正常析构。录像和状态都已写完，直接结束进程，
+        // 否则摄像头一直被占用，下一次录像开始不了
+        std::fprintf(stderr, "record_app: %s did not stop in %d ms, exiting without it\n",
+                     ai_stuck ? (preview_stuck ? "preview and ai" : "ai") : "preview", kBranchStopTimeoutMs);
+        std::fflush(stdout);
+        std::_Exit(ok ? 0 : 1);
     }
     return ok;
 }

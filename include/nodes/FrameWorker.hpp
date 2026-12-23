@@ -43,9 +43,12 @@ public:
     // 返回 false 表示这条分支已经失败或结束
     bool push(FramePtr frame);
     // 处理完队列里剩余的帧，然后等线程结束。返回这条分支是否一直正常。
-    bool finish();
+    // timeout_ms 不小于 0 时最多等这么久，到时间还没结束就算这条分支失败，stuck() 变为 true。
+    bool finish(int timeout_ms = -1);
 
     bool failed() const;
+    // finish 超时，线程还卡在处理函数里。线程无法强制结束，析构仍会一直等，调用方只能直接结束进程。
+    bool stuck() const;
     Stats stats() const;
     const std::string &name() const { return name_; }
 
@@ -62,6 +65,8 @@ private:
     std::deque<FramePtr> queue_;
     bool closed_ = false;
     bool failed_ = false;
+    bool done_ = false;       // 线程已经处理完，不再调用处理函数
+    bool timed_out_ = false;  // finish 等到超时
     Stats stats_;
 };
 

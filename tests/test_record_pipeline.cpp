@@ -1,6 +1,7 @@
-// 录像程序整个流程的测试：普通录像、待机预录、待机中直接停止、开始录像失败。
-// 摄像头和编码器用假的代替（编码器依次送出事先编好的画面），其余是真实代码和真实的 ffmpeg（要带 libx264）。
+// 录像程序整个流程的测试：普通录像、待机预录、待机中直接停止、开始录像失败、NPU 卡死。
+// 摄像头、编码器和 NPU 用假的代替（编码器依次送出事先编好的画面），其余是真实代码和真实的 ffmpeg（要带 libx264）。
 
+#include "fake_rknn.hpp"
 #include "media/AnnexB.hpp"
 #include "nodes/RecordAppPipeline.hpp"
 
@@ -124,7 +125,7 @@ bool makeFrames()
 
 class App {
 public:
-    App(const std::string &name, int frame_count, int preroll_seconds) : dir_(g_dir + "/" + name)
+    App(const std::string &name, int frame_count, int preroll_seconds, bool npu_hangs = false) : dir_(g_dir + "/" + name)
     {
         ::mkdir(dir_.c_str(), 0755);
         std::ofstream(dir_ + "/app.conf") << "DEVICE=/dev/fake\nWIDTH=320\nHEIGHT=240\nFPS=30\nPIXEL_FORMAT=NV12\nCODEC=h264\n"
@@ -140,6 +141,13 @@ public:
                 ::setenv("RECORD_APP_PREROLL_SEC", std::to_string(preroll_seconds).c_str(), 1);
             } else {
                 ::setenv("RECORD_APP_LIVE_MUX_OUTPUT", mp4().c_str(), 1);
+            }
+            if (npu_hangs) {
+                std::ofstream(dir_ + "/model.rknn") << "fake";
+                ::setenv("RECORD_APP_AI_ENABLE", "1", 1);
+                ::setenv("RECORD_APP_AI_MODEL", (dir_ + "/model.rknn").c_str(), 1);
+                g_fake_rknn.reset();
+                g_fake_rknn.hang = true;
             }
             if (!std::freopen((dir_ + "/log").c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0) {
                 ::_exit(99);
@@ -170,14 +178,21 @@ public:
         return pos == std::string::npos ? "" : json.substr(pos, json.find_first_of("\",}\n", pos) - pos);
     }
 
-    // 返回退出码，被信号结束时返回 -1
+    // 返回退出码，被信号结束或 20 秒内没有退出时返回 -1
     int stop(int signal = SIGINT) const
     {
         int status = 0;
         if (signal > 0) {
             ::kill(pid_, signal);
         }
-        return ::waitpid(pid_, &status, 0) == pid_ && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        pid_t ended = 0;
+        if (!waitUntil([&]() { return (ended = ::waitpid(pid_, &status, WNOHANG)) != 0; }, 20000)) {
+            std::printf("%s: still running, killed\n", dir_.c_str());
+            ::kill(pid_, SIGKILL);
+            ::waitpid(pid_, &status, 0);
+            return -1;
+        }
+        return ended == pid_ && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     }
 
 private:
@@ -270,6 +285,16 @@ void testStartFails()
     app.requestStart("/proc/no_such_folder/a.mp4");
     CHECK(app.stop(0) == 1);
     CHECK(app.field("state") == "error" && app.field("last_record_result") == "failed");
+}
+
+// NPU 永远不返回：录像完整，程序仍能自己退出，否则摄像头一直被占用，下一次录像开始不了
+void testNpuHangs()
+{
+    const App app("npu_hangs", 75, 0, true);
+    CHECK(app.stop(0) == 0);
+    CHECK(app.field("state") == "stopped" && app.field("last_record_result") == "completed");
+    CHECK(app.field("ai_status") == "unavailable");
+    CHECK(videoFrames(app.segment()) == 75 && decodeErrors(app.segment()).empty());
 }
 
 }  // namespace
@@ -374,7 +399,7 @@ int main()
     }
 
     std::fflush(stdout);
-    for (const auto test : {testNormalRecording, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails}) {
+    for (const auto test : {testNormalRecording, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs}) {
         const pid_t pid = ::fork();
         if (pid == 0) {
             test();

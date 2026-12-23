@@ -14,6 +14,7 @@ struct FakeRknn {
     std::uint32_t output_channels = 255;
     bool float_output = false;
     bool short_output = false;
+    bool hang = false;        // rknn_run 永远不返回
 
     int contexts = 0;         // 没有释放的数量
     int outputs_held = 0;

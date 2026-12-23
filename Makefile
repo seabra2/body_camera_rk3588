@@ -170,9 +170,10 @@ TEST_MPP_ENCODER_SRCS := \
 TEST_TS_WRITER_SRCS := \
 	tests/test_ts_writer.cpp \
 	src/nodes/TsWriter.cpp
-# 整个录像流程，只把摄像头和编码器换成测试里的假实现；需要真实的 ffmpeg，带 libx264
+# 整个录像流程，只把摄像头、编码器和 NPU 换成假实现；需要真实的 ffmpeg，带 libx264
 TEST_RECORD_PIPELINE_SRCS := \
 	tests/test_record_pipeline.cpp \
+	tests/fake_rknn.cpp \
 	$(filter-out src/app/%,$(RECORD_APP_CPP_SRCS))
 TEST_RECORD_PIPELINE_C_SRCS := $(filter-out src/min_demo/v4l2_capture.c src/min_demo/mpp_encoder.c,$(NODE_PIPELINE_C_SRCS))
 # 用 tests/fake_rknn.cpp 代替真实的 RKNN 运行库，头文件用 third_party 中自带的
@@ -207,7 +208,7 @@ TEST_RECORD_OUTPUT_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_RECORD_OUTPUT_
 TEST_STORAGE_CLEANER_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_STORAGE_CLEANER_SRCS))
 TEST_SEGMENT_RECORDING_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_SEGMENT_RECORDING_SRCS)) $(OBJ_DIR)/src/utils.o
 TEST_TS_WRITER_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_TS_WRITER_SRCS))
-TEST_RECORD_PIPELINE_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_RECORD_PIPELINE_SRCS)) $(patsubst %.c,$(OBJ_DIR)/%.o,$(TEST_RECORD_PIPELINE_C_SRCS))
+TEST_RECORD_PIPELINE_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/fake_rknn/%.o,$(TEST_RECORD_PIPELINE_SRCS)) $(patsubst %.c,$(OBJ_DIR)/%.o,$(TEST_RECORD_PIPELINE_C_SRCS))
 TEST_FRAME_WORKER_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_FRAME_WORKER_SRCS))
 TEST_RECORD_PANEL_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_RECORD_PANEL_SRCS))
 TEST_PREVIEW_OBJS := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(TEST_PREVIEW_SRCS)) $(OBJ_DIR)/src/min_demo/preview_image.o $(OBJ_DIR)/src/min_demo/osd_overlay.o
@@ -311,7 +312,7 @@ $(BIN_DIR)/test_ts_writer: $(TEST_TS_WRITER_OBJS)
 
 $(BIN_DIR)/test_record_pipeline: $(TEST_RECORD_PIPELINE_OBJS)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) $(LDLIBS_PREVIEW) $(LDLIBS_RGA) $(LDLIBS_DETECTOR)
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) $(LDLIBS_PREVIEW) $(LDLIBS_RGA)
 
 $(BIN_DIR)/test_frame_worker: $(TEST_FRAME_WORKER_OBJS)
 	@mkdir -p $(dir $@)
