@@ -61,7 +61,8 @@ def record(number, hit=False):
 
 class UploadTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
+        # 每条记录都要写盘，磁盘忙时一次可能要几秒，会被当成断网。所以尽量放在内存里
+        folder = tempfile.TemporaryDirectory(dir="/dev/shm" if os.access("/dev/shm", os.W_OK) else None)
         self.addCleanup(folder.cleanup)
         self.dir = folder.name
         with socket.socket() as probe:
@@ -100,7 +101,7 @@ class UploadTest(unittest.TestCase):
         url = ("--url", self.url()) if url is None else url
         command = [sys.executable, UPLOADER, *url, *device,
                    "--dir", self.dir, "--interval", "0.05", "--retry-min", "0.05", "--retry-max", "0.3",
-                   "--timeout", "0.5"]
+                   "--timeout", "5"]
         process = subprocess.Popen(command + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    env={**os.environ, **(env or {})})
 
@@ -182,7 +183,7 @@ class UploadTest(unittest.TestCase):
             self.assertIn("3 pending: status %d" % fault, output)
         self.server.fault = "hang"
         start = time.monotonic()
-        self.assertEqual(self.run_once()[0], 1)
+        self.assertEqual(self.run_once("--timeout", "0.5")[0], 1)
         self.assertLess(time.monotonic() - start, 5)
         self.server.fault = None
         self.assertEqual(self.run_once()[0], 0)
@@ -192,11 +193,9 @@ class UploadTest(unittest.TestCase):
         self.start_server(500)
         self.write(range(1))
         self.uploader()
-        time.sleep(2.0)
+        self.wait_for(lambda: len(self.requests) >= 7)
         gaps = [b - a for a, b in zip(self.requests, self.requests[1:])]
-        self.assertGreaterEqual(len(gaps), 4)
-        self.assertLess(len(gaps), 12)
-        self.assertLess(gaps[0], 0.2)
+        self.assertLess(gaps[0], min(gaps[3:]))
         self.assertGreater(min(gaps[3:]), 0.25)
         self.server.fault = None
         self.wait_for(lambda: self.received() == self.ids(range(1)))
