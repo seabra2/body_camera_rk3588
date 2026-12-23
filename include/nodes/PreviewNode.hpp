@@ -45,6 +45,9 @@ public:
     bool process(const media::MediaFrame &frame);
     void close();
 
+    // 网页上显示的车牌列表。可以在其他线程中调用，没有打开预览时也可以
+    void setPlates(const std::string &json) { server_.setPlates(json); }
+
     int port() const { return server_.port(); }
     const Stats &stats() const { return stats_; }
 

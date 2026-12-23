@@ -20,6 +20,7 @@ struct RecordPanelConfig {
     int preroll_seconds = 0;      // 大于 0 时，空闲期间自动待机，开始录像时带上之前这么多秒
     int long_press_ms = 1000;     // 按住这么久算长按，录像时用来标记重点
     int blink_ms = 400;           // 标记成功后录像灯熄灭这么久，失败后错误灯亮这么久
+    int alert_ms = 5000;          // 识别到名单中的车牌后，两个灯交替闪这么久，每次亮 blink_ms
     int stale_ms = 5000;          // 录像中的状态文件超过这么久没更新，就让脚本检查一次
     int script_timeout_ms = 40000;  // 停止脚本自己最多等 25 秒，这里留出余量
 };
@@ -52,6 +53,7 @@ private:
     void finishCommand(bool ok);
     std::vector<std::string> commandLine(Action action) const;
     void readStatus();
+    void checkHit(const std::string &id);
     void checkStale();
     void keepStandby();
     PanelLight light() const;
@@ -73,6 +75,10 @@ private:
     Clock::time_point refreshed_at_;
     PanelLight blink_light_ = PanelLight::Off;
     Clock::time_point blink_until_;
+    bool hit_known_ = false;  // 已经读过状态文件。启动之前的命中不提醒
+    std::string last_hit_id_;
+    Clock::time_point alert_at_;
+    Clock::time_point alert_until_;
 };
 
 }  // namespace nodes

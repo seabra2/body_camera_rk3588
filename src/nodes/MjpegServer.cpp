@@ -18,6 +18,8 @@ constexpr std::size_t kMaxRequestBytes = 8192;
 // 内核发送缓冲不宜太大：观看者网络慢时，积压在里面的旧画面会变成延迟
 constexpr int kSendBufferBytes = 256 * 1024;
 constexpr int kPollIntervalMs = 500;
+// 看画面的人数满了以后，仍然留出这么多连接给网页和车牌列表
+constexpr std::size_t kExtraClients = 8;
 
 std::string httpResponse(const char *status, const char *type, const std::string &body)
 {
@@ -34,13 +36,43 @@ const char *const kStreamHeader =
     "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
     "\r\n";
 
+// 车牌和原因来自识别结果和名单文件，只能用 textContent 显示，不能拼进 HTML
 const char *const kIndexPage =
     "<!doctype html>\n"
     "<html><head><meta charset=\"utf-8\"><title>实时预览</title></head>\n"
     "<body style=\"margin:24px;background:#111;color:#eee;font-family:sans-serif\">\n"
     "<h1>实时预览</h1>\n"
     "<img src=\"/stream.mjpg\" alt=\"实时预览\" style=\"max-width:100%;border:1px solid #444\">\n"
+    "<h2>最近的车牌</h2>\n"
+    "<p id=\"note\"></p>\n"
+    "<table id=\"plates\" cellpadding=\"6\"></table>\n"
+    "<script>\n"
+    "const note = document.getElementById('note');\n"
+    "const table = document.getElementById('plates');\n"
+    "async function refresh() {\n"
+    "  try {\n"
+    "    const response = await fetch('/plates.json', {cache: 'no-store'});\n"
+    "    if (!response.ok) throw new Error(response.status);\n"
+    "    const plates = await response.json();\n"
+    "    table.replaceChildren(...plates.map(plate => {\n"
+    "      const row = document.createElement('tr');\n"
+    "      if (plate.hit) row.style.cssText = 'color:#fff;background:#c00;font-weight:bold';\n"
+    "      for (const text of [plate.time, plate.plate, plate.color, plate.hit ? '命中名单：' + plate.reason : '']) {\n"
+    "        row.appendChild(document.createElement('td')).textContent = text;\n"
+    "      }\n"
+    "      return row;\n"
+    "    }));\n"
+    "    note.textContent = plates.length ? '' : '还没有识别到车牌';\n"
+    "  } catch (error) {\n"
+    "    note.textContent = '暂时读不到车牌';\n"
+    "  }\n"
+    "  setTimeout(refresh, 1000);\n"
+    "}\n"
+    "refresh();\n"
+    "</script>\n"
     "</body></html>\n";
+
+const char *const kBusy = "too many viewers\n";
 
 }  // namespace
 
@@ -110,6 +142,12 @@ void MjpegServer::publish(const std::uint8_t *jpeg, std::size_t size)
     wake();
 }
 
+void MjpegServer::setPlates(const std::string &json)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    plates_ = json;
+}
+
 void MjpegServer::wake()
 {
     // 管道满说明已经有未处理的唤醒，写不进去也没关系
@@ -174,8 +212,8 @@ void MjpegServer::acceptClients()
             }
             return;
         }
-        if (clients_.size() >= config_.max_clients) {
-            const std::string busy = httpResponse("503 Service Unavailable", "text/plain", "too many viewers\n");
+        if (clients_.size() >= config_.max_clients + kExtraClients) {
+            const std::string busy = httpResponse("503 Service Unavailable", "text/plain", kBusy);
             if (::send(fd.get(), busy.data(), busy.size(), MSG_NOSIGNAL) < 0) {
                 std::perror("preview: send");
             }
@@ -257,8 +295,12 @@ bool MjpegServer::readRequest(Client &client)
         const std::string path = end == std::string::npos ? "" : line.substr(begin + 1U, end - begin - 1U);
         std::string response;
         if (method == "GET" && path == "/stream.mjpg") {
-            response = kStreamHeader;
-            client.streaming = true;
+            const auto viewers = std::count_if(clients_.begin(), clients_.end(), [](const Client &c) { return c.streaming; });
+            client.streaming = static_cast<std::size_t>(viewers) < config_.max_clients;
+            response = client.streaming ? kStreamHeader : httpResponse("503 Service Unavailable", "text/plain", kBusy);
+        } else if (method == "GET" && path == "/plates.json") {
+            std::lock_guard<std::mutex> lock(mutex_);
+            response = httpResponse("200 OK", "application/json; charset=utf-8", plates_);
         } else if (method == "GET" && (path == "/" || path == "/index.html")) {
             response = httpResponse("200 OK", "text/html; charset=utf-8", kIndexPage);
         } else {

@@ -17,6 +17,7 @@ namespace nodes {
 namespace {
 
 constexpr int kMaxMarkFailures = 5;
+constexpr std::size_t kMaxRecent = 20;
 
 // 每条记录的编号，上传后台据此去重，所以不同设备、不同录像之间也不能相同
 std::string newId()
@@ -58,9 +59,10 @@ void PlateMonitor::beginRecording(const std::string &mp4_path)
     std::printf("plate: records in %s\n", log_path_.c_str());
 }
 
-void PlateMonitor::process(std::int64_t time_us, const std::vector<AiDetection> &detections, std::int64_t record_start_us,
+bool PlateMonitor::process(std::int64_t time_us, const std::vector<AiDetection> &detections, std::int64_t record_start_us,
                            unsigned segments)
 {
+    const std::uint64_t vehicles = stats_.vehicles;
     stats_.readings += static_cast<std::uint64_t>(
         std::count_if(detections.begin(), detections.end(), [](const AiDetection &item) { return item.plate.has_value(); }));
     for (const PlateVoter::Sighting &sighting : voter_.update(time_us / 1000, detections)) {
@@ -74,6 +76,7 @@ void PlateMonitor::process(std::int64_t time_us, const std::vector<AiDetection> 
         }
     }
     updateMark(segments);
+    return stats_.vehicles != vehicles;
 }
 
 void PlateMonitor::record(const PlateVoter::Vehicle &vehicle, const std::string *reason, std::int64_t video_ms)
@@ -102,9 +105,19 @@ void PlateMonitor::record(const PlateVoter::Vehicle &vehicle, const std::string 
         std::fprintf(stderr, "plate: cannot write %s: %s\n", log_path_.c_str(), std::strerror(errno));
     }
 
+    JsonObject shown;
+    shown.add("time", time)
+        .add("plate", vehicle.text)
+        .add("color", vehicle.color)
+        .add("hit", reason != nullptr)
+        .add("reason", reason ? *reason : "");
+    std::lock_guard<std::mutex> lock(mutex_);
+    recent_.push_front(shown.str());
+    if (recent_.size() > kMaxRecent) {
+        recent_.pop_back();
+    }
     if (reason) {
         ++stats_.hits;
-        std::lock_guard<std::mutex> lock(mutex_);
         last_hit_ = {id, vehicle.text, *reason, time};
     }
 }
@@ -165,6 +178,16 @@ PlateMonitor::Hit PlateMonitor::lastHit() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_hit_;
+}
+
+std::string PlateMonitor::recentJson() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string json;
+    for (const std::string &item : recent_) {
+        json += (json.empty() ? "" : ",") + item;
+    }
+    return "[" + json + "]";
 }
 
 }  // namespace nodes

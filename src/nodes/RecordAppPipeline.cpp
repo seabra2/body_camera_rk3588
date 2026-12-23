@@ -380,7 +380,9 @@ bool RecordApp::openAi()
             return false;
         }
         if (plates_enabled_) {
-            plates_.process(frame.time_us, result.detections, output_.recordStartUs(), output_.syncStats().files);
+            if (plates_.process(frame.time_us, result.detections, output_.recordStartUs(), output_.syncStats().files)) {
+                preview_.setPlates(plates_.recentJson());
+            }
         }
         profiler_.recordStage("ai", start_ms, StageProfiler::nowMs());
         return true;
@@ -669,6 +671,11 @@ void RecordApp::updateStatus(const char *state, const char *startup_state, const
     status_.state = standby_ && !ended ? "standby" : state;
     status_.startup_state = startup_state;
     status_.last_record_message = message;
+    const PlateMonitor::Hit hit = plates_.lastHit();
+    status_.last_hit_id = hit.id;
+    status_.last_hit_plate = hit.plate;
+    status_.last_hit_reason = hit.reason;
+    status_.last_hit_time = hit.time;
     if (preview_opened_) {
         status_.preview_status = preview_running ? "ok" : "unavailable";
     }

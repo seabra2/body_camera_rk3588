@@ -7,7 +7,8 @@
 namespace nodes {
 
 // 运行状态，每秒写一次 JSON 文件，由控制脚本和 Qt 界面读取。
-// 字段名是和它们约定的接口，改名要同步修改 scripts/record_app_status.py 和 src/frontend/AppStatus.cpp。
+// 字段名是和它们约定的接口，改名要同步修改 scripts/record_app_status.py、src/frontend/AppStatus.cpp
+// 和 src/nodes/RecordPanel.cpp。
 struct RuntimeStatus {
     std::string state = "starting";          // starting / standby / running / stopping / stopped / error
     std::string startup_state = "starting";  // 更细的阶段：camera_opened、encoder_ready、capturing 等
@@ -22,6 +23,10 @@ struct RuntimeStatus {
     std::string preview_url;  // 空表示没有预览
     std::string rtsp_url;     // 空表示没有推流
     std::string ai_result_path;
+    std::string last_hit_id;  // 最近一次命中名单的记录编号，空表示这次录像还没有命中
+    std::string last_hit_plate;
+    std::string last_hit_reason;
+    std::string last_hit_time;
     std::string camera_status = "ok";
     std::string preview_status = "disabled";  // disabled / ok / unavailable，ai_status 相同
     std::string ai_status = "disabled";

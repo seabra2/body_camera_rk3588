@@ -138,6 +138,10 @@ PanelLight RecordPanel::light() const
     if (phase_ == Phase::Recording && Clock::now() < blink_until_) {
         return blink_light_;
     }
+    if (phase_ == Phase::Recording && Clock::now() < alert_until_) {
+        const auto turns = (Clock::now() - alert_at_) / std::chrono::milliseconds(config_.blink_ms);
+        return turns % 2 == 0 ? PanelLight::Error : PanelLight::Recording;
+    }
     // 保存期间录像灯继续亮，灯灭了才表示文件已经写完
     if (phase_ == Phase::Recording || phase_ == Phase::Stopping) {
         return PanelLight::Recording;
@@ -248,6 +252,7 @@ void RecordPanel::readStatus()
         if (errno == ENOENT) {  // 还没有录过像
             phase_ = Phase::Idle;
             standby_ = false;
+            hit_known_ = true;
         }
         return;
     }
@@ -270,6 +275,19 @@ void RecordPanel::readStatus()
     } else {
         phase_ = Phase::Starting;
     }
+    checkHit(statusField(json, "last_hit_id"));
+}
+
+void RecordPanel::checkHit(const std::string &id)
+{
+    if (hit_known_ && !id.empty() && id != last_hit_id_) {
+        alert_at_ = Clock::now();
+        alert_until_ = alert_at_ + std::chrono::milliseconds(config_.alert_ms);
+    }
+    if (!id.empty()) {
+        last_hit_id_ = id;
+    }
+    hit_known_ = true;
 }
 
 // 录像程序每秒更新一次状态。长时间没有更新，说明它可能已经异常退出，由脚本检查并改正

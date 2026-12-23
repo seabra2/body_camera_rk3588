@@ -397,6 +397,8 @@ void testPassingCar()
     app.requestStart(app.mp4());  // 平时由运行脚本写入，标记脚本要读取
     CHECK(app.stop(0) == 0);
     CHECK(app.field("last_record_result") == "completed" && app.field("segment_count") == "5");
+    CHECK(app.field("last_hit_plate") == "京A12345" && app.field("last_hit_reason") == "模拟：套牌");
+    CHECK(!app.field("last_hit_id").empty() && readText(app.file("a_plates.jsonl")).find(app.field("last_hit_id")) != std::string::npos);
     // 第 3 秒出现，第 5.5 秒离开：在第 2、3 段中；标记时会带上前一段
     CHECK(exists(app.file("a_part001.keep")) && exists(app.file("a_part002.keep")));
     CHECK(!exists(app.file("a_part003.keep")) && !exists(app.file("a_part004.keep")));

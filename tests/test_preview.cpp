@@ -287,6 +287,15 @@ void testPages()
     CHECK(readAll(connectTo(server.port(), "garbage\r\n\r\n")).find("404") != std::string::npos);
     CHECK(readAll(connectTo(server.port(), std::string(20000, 'x'))).empty());
 
+    // 车牌列表
+    CHECK(page.find("/plates.json") != std::string::npos);
+    const std::string empty = readAll(connectTo(server.port(), get("/plates.json")));
+    CHECK(empty.find("application/json; charset=utf-8") != std::string::npos && empty.substr(empty.size() - 6U) == "\r\n\r\n[]");
+    const std::string plates = R"([{"plate":"京A12345","hit":true}])";
+    server.setPlates(plates);
+    const std::string body = readAll(connectTo(server.port(), get("/plates.json?t=1")));
+    CHECK(body.substr(body.find("\r\n\r\n") + 4U) == plates);
+
     // 请求可以分几次到达
     const UniqueFd slow = connectTo(server.port(), "GET / HT");
     sleepMs(50);
@@ -308,6 +317,18 @@ void testManyViewers()
     CHECK(waitUntil([&] { return server.hasViewers(); }));
     sleepMs(100);
     CHECK(readAll(connectTo(server.port(), get("/stream.mjpg"))).find("503") != std::string::npos);
+    // 看画面的人满了，网页和车牌列表仍然能打开；连接总数也有上限
+    CHECK(readAll(connectTo(server.port(), get("/plates.json"))).find("200 OK") != std::string::npos);
+    CHECK(readAll(connectTo(server.port(), get("/"))).find("200 OK") != std::string::npos);
+    {
+        std::vector<UniqueFd> silent;
+        for (int i = 0; i < 8; ++i) {
+            silent.push_back(connectTo(server.port(), ""));
+        }
+        sleepMs(100);
+        CHECK(readAll(connectTo(server.port(), "")).find("503") != std::string::npos);
+    }
+    sleepMs(100);
     for (int i = 0; i < 5; ++i) {
         const std::string sent = "frame-" + std::to_string(i) + std::string(100000, static_cast<char>('a' + i));
         publish(server, sent);

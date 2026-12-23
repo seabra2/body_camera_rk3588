@@ -227,6 +227,51 @@ void testMark()
     CHECK(project.takeCalls() == "stop manual\n");
 }
 
+// 识别到名单中的车牌：两个灯交替闪一会儿，之后恢复
+void testHitAlert()
+{
+    Project project;
+    RecordPanelConfig config = project.config();
+    config.blink_ms = 100;
+    config.alert_ms = 400;
+    project.status(R"({"state": "running", "last_hit_id": "old"})");
+    RecordPanel panel(config);
+    CHECK(settle(panel) == PanelLight::Recording);  // 程序启动之前的命中不提醒
+
+    const auto countErrors = [&panel]() {
+        int errors = 0;
+        PanelLight last = PanelLight::Recording;
+        for (int i = 0; i < 60; ++i) {
+            const PanelLight light = panel.update();
+            errors += light == PanelLight::Error && last != PanelLight::Error;
+            last = light;
+            sleepMs(10);
+        }
+        CHECK(last == PanelLight::Recording);
+        return errors;
+    };
+    project.status(R"({"state": "running", "last_hit_id": "new"})");
+    CHECK(countErrors() == 2);
+    CHECK(countErrors() == 0);  // 同一次命中只提醒一次
+    project.status(R"({"state": "running", "last_hit_id": ""})");
+    CHECK(countErrors() == 0);
+    project.status(R"({"state": "running", "last_hit_id": "third"})");
+    CHECK(panel.update() == PanelLight::Error);
+
+    // 停止录像后不再闪；提醒期间按键照常工作
+    project.takeCalls();
+    press(panel);
+    CHECK(settle(panel) == PanelLight::Off);
+    CHECK(project.takeCalls() == "stop manual\n");
+
+    // 启动时还没有状态文件，之后的第一次命中也要提醒
+    project.remove("status.json");
+    RecordPanel fresh(config);
+    settle(fresh);
+    project.status(R"({"state": "running", "last_hit_id": "first"})");
+    CHECK(fresh.update() == PanelLight::Error);
+}
+
 const char *const kStandbyCalls = "preview stop\nstandby base manual\npreroll 5\n";
 
 // 预录：空闲时自动待机，录完再回到待机
@@ -485,6 +530,7 @@ int main()
     testMode();
     testIgnoredKeys();
     testMark();
+    testHitAlert();
     testStandby();
     testKeyWhileBusy();
     testKeyDuringRefresh();
