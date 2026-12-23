@@ -8,7 +8,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export RECORD_APP_ROOT="$ROOT_DIR"
 
-make -C "$ROOT_DIR" qt_frontend
+cmake -S "$ROOT_DIR" -B "$ROOT_DIR/build"
+cmake --build "$ROOT_DIR/build" --target qt_frontend --parallel 4
 
 # 从 SSH 或 root 终端启动时没有这两个变量，要自己找到桌面会话
 if [[ -z "${DISPLAY:-}" && -e /tmp/.X11-unix/X0 ]]; then

@@ -163,25 +163,29 @@ if ! compgen -G "$VENDORED_LIB_DIR/librockchip_mpp.so*" >/dev/null; then
 fi
 export LD_LIBRARY_PATH="$VENDORED_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-make_args=(-C "$ROOT_DIR" record_app)
-required_libs=("$VENDORED_LIB_DIR")
+# 重新配置要花时间，会推迟录像开始，所以只在需要时做；源码有改动时 cmake --build 会自己处理。
+cache="$ROOT_DIR/build/CMakeCache.txt"
+cmake_options=()
+reconfigure=0
+grep -qsF "MPP_LIBRARY:INTERNAL=$VENDORED_LIB_DIR/" "$cache" || reconfigure=1
+# 要求某个选项为指定的值。不需要 RGA 或 AI 时不关闭它们，免得来回切换时反复编译
+require_option() {
+  cmake_options+=("-D$1=$3")
+  grep -qsxF "$1:$2=$3" "$cache" || reconfigure=1
+}
 if [[ "$MODE" == rga720* ]]; then
-  make_args+=(USE_RGA=1)
-  required_libs+=(librga)
+  require_option USE_RGA BOOL ON
 fi
 if [[ "${USE_RKNN_DETECTOR:-0}" == 1 ]]; then
-  required_libs+=(librknnrt)
+  require_option USE_RKNN_DETECTOR BOOL ON
 fi
-make "${make_args[@]}"
-# 之前可能用系统自带的 MPP 编译过，或者没有启用 RGA、AI。make 看不出这类变化，要检查实际链接的库。
-linked_libs="$(ldd "$ROOT_DIR/build/record_app")"
-for lib in "${required_libs[@]}"; do
-  if [[ "$linked_libs" != *"$lib"* ]]; then
-    say "rebuild record_app to link $lib"
-    make -B "${make_args[@]}"
-    break
-  fi
-done
+if [[ -n "${RKNN_RT_LIB:-}" ]]; then
+  require_option RKNN_RT_LIB FILEPATH "$RKNN_RT_LIB"
+fi
+if ((reconfigure)); then
+  cmake -S "$ROOT_DIR" -B "$ROOT_DIR/build" "${cmake_options[@]}"
+fi
+cmake --build "$ROOT_DIR/build" --target record_app --parallel 4
 
 # ---------- 录像 ----------
 

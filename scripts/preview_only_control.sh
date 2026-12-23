@@ -75,7 +75,7 @@ start() {
     return 0
   fi
   if [[ ! -x "$ROOT_DIR/build/record_app" ]]; then
-    echo "preview_only_control: build/record_app not found, run make record_app first" >&2
+    echo "preview_only_control: build/record_app not found, build it first, see README" >&2
     return 1
   fi
 

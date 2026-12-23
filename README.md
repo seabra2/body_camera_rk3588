@@ -66,7 +66,7 @@ flowchart LR
 
 ## 快速开始
 
-在开发板上运行，需要 `git`、`gcc`/`g++`、`make`、`cmake`、`pkg-config`、`libjpeg` 开发包、`ffmpeg` 和 `alsa-utils`；使用 `rga720*` 模式还需要 `librga`。
+在开发板上运行，需要 `git`、`gcc`/`g++`、`make`、`cmake`（3.16 或更新）、`pkg-config`、`libjpeg` 开发包、`ffmpeg` 和 `alsa-utils`；使用 `rga720*` 模式还需要 `librga`。
 
 ```bash
 # 1. 检查摄像头、声卡等硬件；默认节点和声卡名不一定适合你的板子，不一致时用
@@ -125,46 +125,68 @@ bash scripts/record_app_control.sh stop                                     # �
 
 ## 编译目标
 
+用 CMake 编译（3.16 或更新），程序生成在 `build/` 下：
+
 ```bash
-make record_app                          # 后端
-USE_RGA=1 make -B record_app             # 启用 RGA 预处理
-USE_RKNN_DETECTOR=1 make -B record_app   # 启用 AI 检测
-make qt_frontend                         # Qt 界面，需要 Qt5（Debian/Ubuntu 上是 qtbase5-dev）
-make record_panel_app                    # 按键和指示灯程序，需要先加载驱动，见 drivers/record_panel/
+cmake -B build                                       # 配置，会列出因缺少依赖而跳过的程序
+cmake --build build --parallel 4                     # 编译全部程序和测试
+cmake --build build --parallel 4 --target record_app # 只编译一个
 ```
 
-AI 检测要在编译和运行时都启用。下面的命令每 5 帧检测一次，结果写到指定的 JSONL 文件；使用 `third_party/rknn_detector/` 中自带的模型，可以用 `RECORD_APP_AI_MODEL` 换成别的 YOLOv5 模型：
+| 目标 | 内容 |
+|---|---|
+| `record_app` | 后端，需要 MPP（先运行 `scripts/build_mpp.sh`）和 libjpeg |
+| `qt_frontend` | Qt 界面，需要 Qt5（Debian/Ubuntu 上是 `qtbase5-dev`） |
+| `record_panel_app` | 按键和指示灯程序，需要先加载驱动，见 [drivers/record_panel/](drivers/record_panel/README.md) |
+| `fake_producer` | 模拟摄像头 |
+
+选项在配置时用 `-D` 指定，会一直保留，改变后受影响的文件自动重新编译：
+
+| 选项 | 作用 |
+|---|---|
+| `-DUSE_RGA=ON` | 启用 RGA 预处理 |
+| `-DUSE_RKNN_DETECTOR=ON` | 启用 AI 检测，并编译离线检测工具 `ai_offline_detect` |
+| `-DRKNN_RT_LIB=<路径>` | 使用别的 RKNN 运行库，默认用仓库自带的 |
+| `-DBUILD_TESTS=OFF` | 不编译单元测试 |
+
+在 x86 电脑上交叉编译 arm64 程序，用法见 `cmake/aarch64-linux-gnu.cmake`。内核驱动不用 CMake，仍由内核的编译系统编译。
+
+AI 检测要在编译和运行时都启用，运行脚本会按环境变量 `USE_RKNN_DETECTOR=1` 设置编译选项。下面的命令每 5 帧检测一次，结果写到指定的 JSONL 文件；使用 `third_party/rknn_detector/` 中自带的模型，可以用 `RECORD_APP_AI_MODEL` 换成别的 YOLOv5 模型：
 
 ```bash
 USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_RESULT_PATH=media/test_output/ai.jsonl bash scripts/run_record_app_live_mux.sh base 10
 ```
 
-切换 `USE_*` 开关时要加 `-B` 强制重编，否则会沿用旧的目标文件。
-
 ## 测试
 
 以下单元测试用假的摄像头驱动、RGA 库、MPP 库、RKNN 库和 ffmpeg 代替真实环境（`test_segment_recording`、`test_ts_writer` 和 `test_record_pipeline` 使用真实的 ffmpeg），不需要开发板。它们验证程序逻辑，不能代替板端测试：
 
 ```bash
-make test_config           # 配置文件：默认值、写错时的提示、自带的配置都能读
-make test_v4l2_capture     # 取帧、坏帧、丢帧统计、超时、资源释放、MJPEG 解码
-make test_preprocess       # 格式转换、去行填充、缩放旋转、水印；RGA 失败时改用 CPU
-make test_frame_worker     # 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧、卡住时限时放弃
-make test_preview          # JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止
-make test_ai               # 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理
-make test_record_panel     # 按键控制录像和标记重点、自动待机、状态对应的灯、脚本失败或卡住、状态文件损坏
-make test_frontend         # Qt 界面：开始和停止的顺序、重点标记、待机预录、选择 USB 摄像头、脚本卡住、状态文件损坏、预览重连，需要 Qt5
-make test_record_output    # 推流卡住、断开或过几秒才被拒绝，以及麦克风失灵时，本地录像仍然完整；声音时间的推算
-make test_segment_recording  # 用真实的 ffmpeg（带 libx264、libx265）：分段不丢帧，强制结束后仍能播放，掉帧和丢失声音后音画对齐
-MEDIAMTX=<mediamtx 程序路径> make test_segment_recording  # 可选：向真正的 RTSP 服务器推流，程序要自己下载
-make test_ts_writer        # MPEG-TS 打包：包结构、时间戳、掉帧和超长录像，需要 ffmpeg 带 libx264、libx265
-make test_record_pipeline  # 整个录像流程：普通录像、待机预录、开始失败、NPU 卡死时仍能退出，需要 ffmpeg 带 libx264
-make test_storage_cleaner  # 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删
-make test_scripts          # 控制脚本：开始和停止、录像中途失败、断电后恢复、重新编译的条件
-bash scripts/build_mpp.sh  # 下一项需要 MPP 头文件
-make test_mpp_encoder      # 行填充、分段输出、硬件超时、资源释放
+cmake -B build && cmake --build build --parallel 4
+cd build
+ctest -j4 --output-on-failure                  # 全部测试
+ctest -R test_ai --output-on-failure           # 只运行一项
+MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-failure  # 可选：向真正的 RTSP 服务器推流，程序要自己下载
 ```
+
+| 测试 | 内容 |
+|---|---|
+| `test_config` | 配置文件：默认值、写错时的提示、自带的配置都能读 |
+| `test_v4l2_capture` | 取帧、坏帧、丢帧统计、超时、资源释放、MJPEG 解码 |
+| `test_preprocess` | 格式转换、去行填充、缩放旋转、水印；RGA 失败时改用 CPU |
+| `test_frame_worker` | 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧、卡住时限时放弃 |
+| `test_preview` | JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止 |
+| `test_ai` | 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理 |
+| `test_record_panel` | 按键控制录像和标记重点、自动待机、状态对应的灯、脚本失败或卡住、状态文件损坏 |
+| `test_frontend` | Qt 界面：开始和停止的顺序、重点标记、待机预录、选择 USB 摄像头、脚本卡住、状态文件损坏、预览重连；需要 Qt5 |
+| `test_record_output` | 推流卡住、断开或过几秒才被拒绝，以及麦克风失灵时，本地录像仍然完整；声音时间的推算 |
+| `test_segment_recording` | 分段不丢帧，强制结束后仍能播放，掉帧和丢失声音后音画对齐；需要 ffmpeg 带 libx264、libx265 |
+| `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
+| `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、NPU 卡死时仍能退出；需要 ffmpeg 带 libx264 |
+| `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
+| `test_scripts` | 控制脚本：开始和停止、录像中途失败、断电后恢复、重新配置的条件 |
+| `test_mpp_encoder` | 行填充、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
 

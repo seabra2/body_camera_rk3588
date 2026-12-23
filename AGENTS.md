@@ -5,11 +5,11 @@
 ## 编译与测试
 
 - 目标平台是 RK3588 上的 Linux。`record_app` 可以在普通 Linux 上编译，真实录像需要开发板；不支持在 Windows 上编译。
-- 编译后端用 `make record_app`；切换 `USE_RGA`、`USE_RKNN_DETECTOR` 时加 `-B`。
+- 用 CMake 编译：`cmake -B build && cmake --build build --target record_app`；`USE_RGA`、`USE_RKNN_DETECTOR` 在配置时用 `-D` 指定。新增源文件要写进 `CMakeLists.txt`。
 - 项目默认开启 `-Wall -Wextra -Werror`，不要通过关闭告警来通过编译。
 - 不依赖硬件的逻辑要有可在普通 Linux 上运行的单元测试。
-- 改动代码后，运行 README“测试”一节中对应的 `make test_*`；修复缺陷时，先补一个能复现它的测试。
-- 改动脚本后运行 `bash -n <脚本>` 和 `make test_scripts`。
+- 改动代码后，重新编译，并用 `ctest -R <测试名>` 运行 README“测试”一节中对应的测试；修复缺陷时，先补一个能复现它的测试。
+- 改动脚本后运行 `bash -n <脚本>` 和 `bash tests/test_scripts.sh`。
 
 ## 修改约定
 

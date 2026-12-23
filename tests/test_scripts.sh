@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 控制脚本的测试。用假的 record_app、make、ldd、ffprobe 代替真实环境，每组测试使用自己的临时目录，同时运行。
+# 控制脚本的测试。用假的 record_app、cmake、ffprobe 代替真实环境，每组测试使用自己的临时目录，同时运行。
 set -uo pipefail
 
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,15 +34,23 @@ wait_until() {
 # ---------- 假的外部程序 ----------
 
 mkdir "$WORK_DIR/bin"
-cat >"$WORK_DIR/bin/make" <<'FAKE'
-#!/bin/sh
-echo "$*" >>"$ROOT/make_calls"
+# 配置时像真的 cmake 一样记住选项
+cat >"$WORK_DIR/bin/cmake" <<'FAKE'
+#!/bin/bash
+echo "$*" >>"$ROOT/cmake_calls"
+if [[ "$1" == -S ]]; then
+  cache="$ROOT/build/CMakeCache.txt"
+  for option in "${@:5}"; do
+    name="${option#-D}"; name="${name%%=*}"; type=BOOL
+    [[ "$name" != RKNN_RT_LIB ]] || type=FILEPATH
+    [[ ! -f "$cache" ]] || sed -i "/^$name:/d" "$cache"
+    echo "$name:$type=${option#*=}" >>"$cache"
+  done
+  echo "MPP_LIBRARY:INTERNAL=$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" >>"$cache"
+  exit 0
+fi
 sleep "${FAKE_BUILD_SECONDS:-0}"
-exit "${FAKE_MAKE_CODE:-0}"
-FAKE
-cat >"$WORK_DIR/bin/ldd" <<'FAKE'
-#!/bin/sh
-cat "$ROOT/linked_libs"
+exit "${FAKE_BUILD_CODE:-0}"
 FAKE
 # 内容以 GOOD 开头的文件才算完整的 MP4
 cat >"$WORK_DIR/bin/ffprobe" <<'FAKE'
@@ -135,7 +143,6 @@ setup() {
   cp -r "$SOURCE_DIR/scripts" "$SOURCE_DIR/config" "$SOURCE_DIR/configs" "$ROOT/"
   cp "$WORK_DIR/record_app" "$ROOT/build/"
   touch "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" "$ROOT/camera" "$ROOT/checks" "$ROOT/failures"
-  echo "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" >"$ROOT/linked_libs"
   export RECORD_APP_CAPTURE_DEVICE="$ROOT/camera" RECORD_APP_STOP_TIMEOUT_SEC=2
   STATUS="$ROOT/media/test_output/record_app_status.json"
 }
@@ -186,7 +193,7 @@ test_duration() {
   check '[[ "$(field state)" == stopped ]]'
   check 'grep -q "^FRAME_COUNT=210$" "$ROOT/used.conf" && grep -q "^OSD_ENABLE=1$" "$ROOT/used.conf"'
   check '[[ "$(field last_record_path)" == "$ROOT/media/test_output/real_camera_video_camera0_osd_7s_record_app_live_mux.mp4" ]]'
-  check '[[ "$(cat "$ROOT/make_calls")" == "-C $ROOT record_app" ]]'
+  check '[[ "$(cat "$ROOT/cmake_calls")" == "-S $ROOT -B $ROOT/build"$'"'\n'"'"--build $ROOT/build --target record_app --parallel 4" ]]'
 }
 
 # 录像程序中途退出：能播放的部分要保留，并报告错误
@@ -317,7 +324,7 @@ test_start_failure() {
   check '! RECORD_APP_CAPTURE_DEVICE=/dev/nonexistent control start'
   check 'grep -q "capture device not found: /dev/nonexistent" "$ROOT/output"'
   check '[[ "$(field state)" == error && "$(field last_record_result)" == failed && "$(field last_record_size_bytes)" == 0 ]]'
-  check '! FAKE_MAKE_CODE=2 control start && [[ "$(field state)" == error && "$(field last_record_size_bytes)" == 0 ]]'
+  check '! FAKE_BUILD_CODE=2 control start && [[ "$(field state)" == error && "$(field last_record_size_bytes)" == 0 ]]'
   check '[[ "$(cat "$old")" == "GOOD old" ]]'  # 没有开始录，旧文件还在
   check '! RECORD_APP_RECORD_MODE=forever control start && ! control start base 0 && ! control start 4k 10'
   check '! control unknown'
@@ -397,26 +404,29 @@ test_recover() {
   check 'control status && [[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
 }
 
-# 链接的库不对时重新编译；直接运行脚本时校验录像文件
+# 只在选项或 MPP 变化时重新配置；直接运行脚本时校验录像文件
 test_run_script() {
-  local run="$ROOT/scripts/run_record_app_live_mux.sh"
-  echo "/usr/lib/librockchip_mpp.so.1" >"$ROOT/linked_libs"
+  local run="$ROOT/scripts/run_record_app_live_mux.sh" configure="-S $ROOT -B $ROOT/build"
+  # 最近一次运行的配置命令，没有重新配置时为空
+  configured() {
+    VERIFY="${VERIFY:-0}" "$run" "$@" 1 >"$ROOT/output" 2>&1 || return 1
+    grep -c -- "^--build " "$ROOT/cmake_calls" >"$ROOT/builds"
+    grep "^-S " "$ROOT/cmake_calls"
+    rm "$ROOT/cmake_calls"
+  }
+  echo "MPP_LIBRARY:INTERNAL=/usr/lib/librockchip_mpp.so.1" >"$ROOT/build/CMakeCache.txt"  # 之前用系统自带的 MPP 编译过
   printf '#!/bin/sh\necho "$*" >"$ROOT/ffmpeg_call"\n' >"$ROOT/ffmpeg" && chmod +x "$ROOT/ffmpeg"
-  check 'PATH="$ROOT:$PATH" "$run" base 1 >"$ROOT/output" 2>&1'
-  check '[[ "$(tail -n 1 "$ROOT/make_calls")" == "-B -C $ROOT record_app" ]]'
+  check '[[ "$(PATH="$ROOT:$PATH" VERIFY=1 configured base)" == "$configure" && "$(cat "$ROOT/builds")" == 1 ]]'
   check 'grep -q "\.mp4 -f null -" "$ROOT/ffmpeg_call"'
   check 'grep -q "final_mp4=$ROOT/media/test_output/real_camera_video_camera0_1s_record_app_live_mux.mp4" "$ROOT/output"'
+  check '[[ "$(configured base)" == "" && "$(cat "$ROOT/builds")" == 1 ]]'  # 源码可能有改动，仍要编译
 
-  # 之前没有启用 RGA 编译过，切换到缩放模式时要重新编译
-  echo "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" >"$ROOT/linked_libs"
-  check 'VERIFY=0 "$run" rga720 1 >"$ROOT/output" 2>&1'
-  check '[[ "$(tail -n 1 "$ROOT/make_calls")" == "-B -C $ROOT record_app USE_RGA=1" ]]'
-  # 启用 AI 但之前编译的程序不带 AI
-  check 'USE_RKNN_DETECTOR=1 VERIFY=0 "$run" base 1 >"$ROOT/output" 2>&1'
-  check '[[ "$(tail -n 1 "$ROOT/make_calls")" == "-B -C $ROOT record_app" ]]'
-  echo "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so /x/librknnrt.so" >"$ROOT/linked_libs"
-  check 'USE_RKNN_DETECTOR=1 VERIFY=0 "$run" base 1 >"$ROOT/output" 2>&1'
-  check '[[ "$(tail -n 1 "$ROOT/make_calls")" == "-C $ROOT record_app" ]]'
+  check '[[ "$(configured rga720)" == "$configure -DUSE_RGA=ON" ]]'
+  check '[[ "$(configured base)" == "" && "$(configured rga720)" == "" ]]'  # 来回切换不重新编译
+  check '[[ "$(USE_RKNN_DETECTOR=1 configured base)" == "$configure -DUSE_RKNN_DETECTOR=ON" ]]'
+  check '[[ "$(USE_RKNN_DETECTOR=1 configured base)" == "" ]]'
+  check '[[ "$(RKNN_RT_LIB=/x/librknnrt.so configured base)" == "$configure -DRKNN_RT_LIB=/x/librknnrt.so" ]]'
+  check '[[ "$(RKNN_RT_LIB=/x/librknnrt.so configured base)" == "" ]]'
 
   # USB 摄像头：使用 MJPEG，并且不运行只适合 MIPI 摄像头的参数脚本
   check 'APPLY_REAL_CAMERA_IQ=1 VERIFY=0 "$run" usb 1 >"$ROOT/output" 2>&1'

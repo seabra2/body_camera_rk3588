@@ -102,5 +102,5 @@ stateDiagram-v2
 ```bash
 bash scripts/run_qt_frontend_real_screen.sh   # 开发板，需要屏幕
 ./build/qt_frontend --mock                    # 只看界面，不执行脚本
-make test_frontend                            # 单元测试，不需要屏幕
+(cd build && ctest -R test_frontend)          # 单元测试，不需要屏幕
 ```

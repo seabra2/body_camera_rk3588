@@ -53,7 +53,7 @@ bool RknnModel::open(const std::string &path)
 
 bool RknnModel::load(const std::string &)
 {
-    return fail("this build has no AI support, rebuild with USE_RKNN_DETECTOR=1");
+    return fail("this build has no AI support, reconfigure with -DUSE_RKNN_DETECTOR=ON");
 }
 
 bool RknnModel::run(const std::uint8_t *)

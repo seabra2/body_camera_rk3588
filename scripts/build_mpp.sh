@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 下载固定版本的 Rockchip MPP 并编译到 build/mpp-vendored，供 Makefile 链接。
+# 下载固定版本的 Rockchip MPP 并编译到 build/mpp-vendored，供 CMakeLists.txt 链接。
 #
 # 不直接用系统自带的 MPP：旧板子上系统版本编出的画面有错误，换成自行编译的版本后正常。
 # 板子不能联网时，在别的电脑上下载好同一版本的源码，用 MPP_SOURCE_DIR 指定。

@@ -58,7 +58,7 @@ make -C drivers/record_panel KDIR=<内核目录> CROSS_COMPILE=aarch64-none-linu
 `record_panel_app`（`src/app/record_panel_main.cpp`，判断逻辑在 `src/nodes/RecordPanel.cpp`）在项目目录中用 root 运行：
 
 ```bash
-make record_panel_app
+cmake -B build && cmake --build build --target record_panel_app
 ./build/record_panel_app                          # 默认用 base 模式录像
 RECORD_PANEL_MODE=usb ./build/record_panel_app    # 用 USB 摄像头录像
 RECORD_PANEL_PREROLL_SEC=10 ./build/record_panel_app   # 预录：录像开头带上按键之前的 10 秒
