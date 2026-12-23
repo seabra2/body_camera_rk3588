@@ -144,7 +144,7 @@ USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
 
 ## 测试
 
-以下单元测试用假的摄像头驱动、RGA 库、MPP 库、RKNN 库和 ffmpeg 代替真实环境（`test_segment_recording` 和 `test_record_pipeline` 使用真实的 ffmpeg），不需要开发板。它们验证程序逻辑，不能代替板端测试：
+以下单元测试用假的摄像头驱动、RGA 库、MPP 库、RKNN 库和 ffmpeg 代替真实环境（`test_segment_recording`、`test_ts_writer` 和 `test_record_pipeline` 使用真实的 ffmpeg），不需要开发板。它们验证程序逻辑，不能代替板端测试：
 
 ```bash
 make test_config           # 配置文件：默认值、写错时的提示、自带的配置都能读
@@ -157,6 +157,7 @@ make test_record_panel     # 按键控制录像和标记重点、自动待机、
 make test_frontend         # Qt 界面：开始和停止的顺序、脚本卡住、状态文件损坏、预览重连，需要 Qt5
 make test_record_output    # 推流卡住或断开、麦克风失灵时，本地录像仍然完整
 make test_segment_recording  # 用真实的 ffmpeg（带 libx264、libx265）：分段不丢帧，强制结束后仍能播放
+make test_ts_writer        # MPEG-TS 打包：包结构、时间戳、掉帧和超长录像，需要 ffmpeg 带 libx264、libx265
 make test_record_pipeline  # 整个录像流程：普通录像、待机预录、开始失败，需要 ffmpeg 带 libx264
 make test_storage_cleaner  # 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删
 make test_scripts          # 控制脚本：开始和停止、录像中途失败、断电后恢复、重新编译的条件
