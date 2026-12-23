@@ -85,7 +85,6 @@ RecordOutputConfig makeOutputConfig(const DemoPipelineConfig &config, bool live_
     RecordOutputConfig output;
     output.ffmpeg = envString("RECORD_APP_FFMPEG", config.mp4_mux_tool[0] ? config.mp4_mux_tool : "ffmpeg");
     output.codec = config.codec == MPP_ENCODER_CODEC_H265 ? media::VideoCodec::H265 : media::VideoCodec::H264;
-    output.fps = config.fps ? config.fps : 30U;
     output.bitrate = config.bitrate;
 
     if (!live_mux) {
@@ -111,6 +110,7 @@ RecordOutputConfig makeOutputConfig(const DemoPipelineConfig &config, bool live_
     output.audio.period_time_us = envUint("AUDIO_PERIOD_TIME_US", output.audio.period_time_us);
     output.audio.buffer_time_us = envUint("AUDIO_BUFFER_TIME_US", output.audio.buffer_time_us);
     output.audio.avail_min_us = envUint("AUDIO_AVAIL_MIN_US", output.audio.avail_min_us);
+    output.audio.offset_ms = envInt("AUDIO_OFFSET_MS", output.audio.offset_ms, 2000);
     return output;
 }
 

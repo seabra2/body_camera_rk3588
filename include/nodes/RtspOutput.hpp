@@ -19,12 +19,11 @@ public:
     RtspOutput() = default;
     ~RtspOutput();
 
-    void start(const FfmpegMuxerConfig &config, std::size_t max_video_bytes, int retry_delay_ms);
+    void start(const FfmpegMuxerConfig &config, std::size_t max_queued_bytes, int retry_delay_ms);
     void stop();
 
-    void writeVideo(const PacketBuffer &packet, bool keyframe);
-    void writeAudio(const PacketBuffer &packet);
-    // 音频中途结束：当前连接的音轨收尾，之后重连只推视频
+    void write(const TimedPacket &packet);
+    // 音频中途结束：当前连接不再有声音，之后重连只推视频
     void endAudio();
 
     State state() const;
@@ -37,7 +36,7 @@ private:
 
     FfmpegMuxerConfig config_;
     int retry_delay_ms_ = 0;
-    std::size_t max_video_bytes_ = 0;
+    std::size_t max_queued_bytes_ = 0;
     std::thread thread_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;

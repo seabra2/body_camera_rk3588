@@ -49,6 +49,7 @@ bool VideoEncoderNode::writeHeaders(const PacketCallback &callback)
 
     active_callback_ = &callback;
     active_pts_ms_ = 0;
+    active_time_us_ = 0;
     emitting_header_ = true;
     const int rc = mpp_encoder_write_headers(&encoder_, &VideoEncoderNode::packetThunk, this);
     emitting_header_ = false;
@@ -65,6 +66,7 @@ bool VideoEncoderNode::encode(const media::MediaFrame &frame, bool eos, const Pa
 
     active_callback_ = &callback;
     active_pts_ms_ = frame.pts_ms;
+    active_time_us_ = frame.time_us;
     emitting_header_ = false;
     const int rc = mpp_encoder_encode_frame(&encoder_,
                                             frame.data,
@@ -89,6 +91,7 @@ void VideoEncoderNode::close()
     active_callback_ = nullptr;
     next_packet_seq_ = 0;
     active_pts_ms_ = 0;
+    active_time_us_ = 0;
     emitting_header_ = false;
     opened_ = false;
 }
@@ -115,6 +118,7 @@ bool VideoEncoderNode::emitPacket(const void *data, std::size_t size)
     packet.size = size;
     packet.codec = codec_;
     packet.pts_ms = active_pts_ms_;
+    packet.time_us = active_time_us_;
     packet.seq = next_packet_seq_++;
     packet.keyframe = !emitting_header_ && media::isKeyframe(data, size, codec_);
 

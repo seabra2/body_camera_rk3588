@@ -104,6 +104,7 @@ bool VideoPreprocessNode::process(const media::MediaFrame &input, media::MediaFr
     output = format_;
     output.data = data;
     output.pts_ms = input.pts_ms;
+    output.time_us = input.time_us;
     output.seq = input.seq;
     return true;
 }

@@ -14,7 +14,8 @@ struct MediaFrame {
     std::uint32_t stride_y = 0;
     std::uint32_t stride_uv = 0;
     std::uint32_t format = 0;
-    std::int64_t pts_ms = 0;
+    std::int64_t pts_ms = 0;   // 从第一帧开始计时
+    std::int64_t time_us = 0;  // 采集时刻，CLOCK_MONOTONIC
     std::uint64_t seq = 0;
 };
 

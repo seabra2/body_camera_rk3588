@@ -1,6 +1,7 @@
 #include "nodes/AudioCaptureNode.hpp"
 
 #include "nodes/AdtsSplitter.hpp"
+#include "nodes/AudioClock.hpp"
 
 #include <array>
 #include <cerrno>
@@ -87,6 +88,7 @@ void AudioCaptureNode::stop()
 void AudioCaptureNode::run()
 {
     AdtsSplitter splitter;
+    AudioClock clock(config_.sample_rate, std::int64_t{config_.offset_ms} * 1000);
     std::array<std::uint8_t, 4096> buffer;
     Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(config_.idle_timeout_ms);
     bool draining = false;
@@ -122,8 +124,14 @@ void AudioCaptureNode::run()
         if (!draining) {
             deadline = Clock::now() + std::chrono::milliseconds(config_.idle_timeout_ms);
         }
-        splitter.feed(buffer.data(), static_cast<std::size_t>(count), [this](const std::uint8_t *data, std::size_t size) {
-            on_frame_(std::make_shared<const std::vector<std::uint8_t>>(data, data + size));
+        const std::int64_t now_us =
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
+        splitter.feed(buffer.data(), static_cast<std::size_t>(count), [&](const std::uint8_t *data, std::size_t size) {
+            TimedPacket packet;
+            packet.data = std::make_shared<const std::vector<std::uint8_t>>(data, data + size);
+            packet.time_us = clock.stamp(now_us, !draining);
+            packet.audio = true;
+            on_frame_(packet);
         });
     }
 

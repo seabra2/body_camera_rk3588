@@ -536,10 +536,14 @@ void testVideoSourceNode()
     CHECK(!source.read(got));  // 未打开
     CHECK(source.open(config));
     const std::int64_t expected_pts[] = {0, 33, 34, 133};
+    const std::int64_t expected_us[] = {0, 33333, 34333, 133332};
+    std::int64_t first_us = 0;
     const int expected_fill[] = {0, 1, 3, 4};
     for (std::size_t i = 0; i < 4; ++i) {
         CHECK(source.read(got));
         CHECK(got.seq == i && got.pts_ms == expected_pts[i]);
+        first_us = i == 0 ? got.time_us : first_us;
+        CHECK(got.time_us - first_us == expected_us[i]);
         CHECK(got.size == 1920U * 1080U * 3U / 2U && got.stride_y == 1920);
         CHECK(byteAt(got.data, got.size - 1) == expected_fill[i]);
         CHECK(g_driver.queued.size() == 4);  // 每次读完立即归还

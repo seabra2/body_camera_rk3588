@@ -48,6 +48,7 @@ private:
     const PacketCallback *active_callback_ = nullptr;
     std::uint64_t next_packet_seq_ = 0;
     std::int64_t active_pts_ms_ = 0;
+    std::int64_t active_time_us_ = 0;
     bool emitting_header_ = false;
     bool opened_ = false;
 };

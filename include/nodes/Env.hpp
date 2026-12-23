@@ -37,6 +37,19 @@ inline std::uint32_t envUint(const char *name, std::uint32_t fallback)
     return static_cast<std::uint32_t>(parsed);
 }
 
+// 可以是负数，超出 -limit～limit 时使用默认值
+inline int envInt(const char *name, int fallback, int limit)
+{
+    const std::string value = envString(name);
+    char *end = nullptr;
+    errno = 0;
+    const long parsed = std::strtol(value.c_str(), &end, 10);
+    if (value.empty() || *end != '\0' || errno != 0 || parsed < -limit || parsed > limit) {
+        return fallback;
+    }
+    return static_cast<int>(parsed);
+}
+
 }  // namespace nodes
 
 #endif

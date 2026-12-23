@@ -21,7 +21,6 @@ constexpr std::size_t kRecordQueueBytes = 64U * 1024U * 1024U;
 constexpr int kRecordPushTimeoutMs = 15000;
 // 预录最多占用的内存。要小于上面的队列，开始录像时才能一次放进去
 constexpr std::size_t kPrerollBytes = kRecordQueueBytes / 2U;
-constexpr std::uint32_t kAacFrameSamples = 1024U;
 // 推流队列只留约 3 秒数据，积压更多说明网络跟不上，继续排队只会增加延迟
 constexpr std::size_t kRtspQueueSeconds = 3U;
 constexpr std::size_t kRtspMinQueueBytes = 1024U * 1024U;
@@ -82,9 +81,7 @@ bool RecordOutput::open(const RecordOutputConfig &config)
     config_ = config;
     record_path_ = config.raw_path;
     if (config.preroll_seconds > 0U) {
-        const std::uint32_t rate = std::max(config.audio.sample_rate, 1U);
-        preroll_ = PrerollBuffer(std::chrono::seconds(config.preroll_seconds), kPrerollBytes,
-                                 std::chrono::microseconds(1000000ULL * kAacFrameSamples / rate));
+        preroll_ = PrerollBuffer(std::int64_t{config.preroll_seconds} * 1000000, kPrerollBytes);
         waiting_ = true;
     }
 
@@ -109,11 +106,11 @@ bool RecordOutput::open(const RecordOutputConfig &config)
     opened_ = true;
     if (config.audio_enabled) {
         // 等到第一帧音频真正到达才启动封装（见 onAudioFrame）。麦克风不可用时改为只录视频，
-        // 否则 ffmpeg 会一直等音频，最后连视频也得不到。这期间的视频留在队列里，不会丢。
+        // 否则 ffmpeg 不知道声音的参数，连视频也得不到。这期间的视频留在内存里，不会丢。
         audio_ok_ = true;  // 先置位：音频线程启动后可能立刻因出错把它清掉
         if (audio_.start(
                 config.audio,
-                [this](const PacketBuffer &packet) { onAudioFrame(packet); },
+                [this](const TimedPacket &packet) { onAudioFrame(packet); },
                 [this]() { onAudioEnd(); })) {
             return true;
         }
@@ -154,19 +151,16 @@ bool RecordOutput::begin(const std::string &mp4_path)
         return false;
     }
 
-    const PrerollBuffer::Content content = preroll_.take(PrerollBuffer::Clock::now());
-    preroll_ms_ = content.duration.count();
-    for (const PacketBuffer &packet : content.video) {
-        mp4_->video().push(packet, 0);  // 队列比预录缓冲大，一定放得下
-    }
     waiting_ = false;
-    if (!audio_ok_) {
-        startMuxers(false);
-    } else if (!content.audio.empty()) {
-        startMuxers(true);
-        for (const PacketBuffer &packet : content.audio) {
-            mp4_->audio().push(packet, kRecordPushTimeoutMs);
-        }
+    early_ = preroll_.take();
+    if (!early_.empty()) {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch();
+        first_video_us_ = early_.front().time_us;
+        preroll_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(now).count() - first_video_us_ / 1000;
+    }
+    const bool has_audio = std::any_of(early_.begin(), early_.end(), [](const TimedPacket &packet) { return packet.audio; });
+    if (has_audio || !audio_ok_) {
+        startMuxers(has_audio);
     }  // 麦克风还没有送来声音时，和普通录像一样等第一帧音频
     return !local_failed_;
 }
@@ -176,7 +170,6 @@ void RecordOutput::startMuxers(bool with_audio)
     FfmpegMuxerConfig muxer;
     muxer.tool = config_.ffmpeg;
     muxer.codec = config_.codec;
-    muxer.fps = config_.fps;
     muxer.audio = with_audio;
 
     muxers_started_ = true;
@@ -198,31 +191,48 @@ void RecordOutput::startMuxers(bool with_audio)
         } else {
             syncer_.start(path_of, 1000, [](int) { return 0; });  // 不写盘，但仍要统计段数
         }
+        // 第一帧声音放到第一帧画面后面，ffmpeg 才能马上知道声音的参数，开始写文件
+        const auto audio = std::find_if(early_.begin(), early_.end(), [](const TimedPacket &packet) { return packet.audio; });
+        if (audio != early_.end()) {
+            std::rotate(early_.begin() + 1, audio, audio + 1);
+        }
+        for (const TimedPacket &packet : early_) {
+            if (!local_failed_ && !mp4_->write(packet, kRecordPushTimeoutMs)) {
+                local_failed_ = true;
+            }
+        }
+        early_ = {};
     }
     if (!config_.rtsp_url.empty()) {
         muxer.output = config_.rtsp_url;
+        muxer.audio = with_audio && audio_ok_;
         rtsp_.start(muxer,
                     std::max(kRtspMinQueueBytes, kRtspQueueSeconds * (config_.bitrate / 8U)),
                     config_.rtsp_retry_ms);
     }
 }
 
-void RecordOutput::onAudioFrame(const PacketBuffer &packet)
+void RecordOutput::onAudioFrame(const TimedPacket &packet)
 {
     {
         std::lock_guard<std::mutex> lock(start_mutex_);
         if (waiting_) {
-            preroll_.addAudio(packet, PrerollBuffer::Clock::now());
+            preroll_.add(packet);
+            return;
+        }
+        if (first_video_us_ < 0 || packet.time_us < first_video_us_) {
             return;
         }
         if (!muxers_started_) {
+            early_.push_back(packet);
             startMuxers(true);
+            return;
         }
     }
     if (mp4_) {
-        mp4_->audio().push(packet, kRecordPushTimeoutMs);
+        mp4_->write(packet, kRecordPushTimeoutMs);
     }
-    rtsp_.writeAudio(packet);
+    rtsp_.write(packet);
 }
 
 void RecordOutput::onAudioEnd()
@@ -241,10 +251,6 @@ void RecordOutput::onAudioEnd()
             return;
         }
     }
-    // 关闭音频管道，让 ffmpeg 知道不会再有音频，继续封装视频
-    if (mp4_) {
-        mp4_->audio().requestFinish();
-    }
     rtsp_.endAudio();
 }
 
@@ -260,21 +266,32 @@ bool RecordOutput::writeVideo(const media::EncodedVideoPacket &packet)
 
     // 编码器的缓冲在回调返回后就会被复用，这里复制一次，之后各路输出共享
     const auto *data = static_cast<const std::uint8_t *>(packet.data);
-    const PacketBuffer buffer = std::make_shared<const std::vector<std::uint8_t>>(data, data + packet.size);
+    TimedPacket timed;
+    timed.data = std::make_shared<const std::vector<std::uint8_t>>(data, data + packet.size);
+    timed.time_us = packet.time_us;
+    timed.keyframe = packet.keyframe;
+    bool started = false;
     {
         std::lock_guard<std::mutex> lock(start_mutex_);
         if (waiting_) {
-            preroll_.addVideo(buffer, packet.keyframe, PrerollBuffer::Clock::now());
+            preroll_.add(timed);
             return true;
+        }
+        if (first_video_us_ < 0 && timed.keyframe) {
+            first_video_us_ = timed.time_us;
+        }
+        started = muxers_started_;
+        if (!started && mp4_ && first_video_us_ >= 0) {
+            early_.push_back(timed);
         }
     }
 
-    if ((raw_ && !raw_->push(buffer, kRecordPushTimeoutMs)) ||
-        (mp4_ && !mp4_->video().push(buffer, kRecordPushTimeoutMs))) {
+    if ((raw_ && !raw_->push(timed.data, kRecordPushTimeoutMs)) ||
+        (started && mp4_ && !mp4_->write(timed, kRecordPushTimeoutMs))) {
         local_failed_ = true;
         return false;
     }
-    rtsp_.writeVideo(buffer, packet.keyframe);
+    rtsp_.write(timed);
     return true;
 }
 
@@ -311,7 +328,7 @@ const char *RecordOutput::audioStatus() const
 PacketWriter::Stats RecordOutput::writerStats() const
 {
     if (mp4_) {
-        return mp4_->video().stats();
+        return mp4_->stats();
     }
     return raw_ ? raw_->stats() : PacketWriter::Stats{};
 }

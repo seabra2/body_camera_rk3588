@@ -104,18 +104,22 @@ bool VideoSourceNode::read(media::MediaFrame &frame)
     }
 
     // 时间戳取自驱动，不受上层调度和排队影响；第一帧为 0，保证严格递增
+    const auto time_us = static_cast<std::int64_t>(captured.timestamp_ns / 1000U);
     if (next_seq_ == 0U) {
         first_timestamp_ns_ = captured.timestamp_ns;
         last_pts_ms_ = 0;
+        last_time_us_ = time_us;
     } else {
         const auto elapsed_ns = static_cast<std::int64_t>(captured.timestamp_ns - first_timestamp_ns_);
         last_pts_ms_ = std::max(elapsed_ns / 1000000, last_pts_ms_ + 1);
+        last_time_us_ = std::max(time_us, last_time_us_ + 1000);
     }
 
     frame = format_;
     frame.data = buffer_.data();
     frame.seq = next_seq_;
     frame.pts_ms = last_pts_ms_;
+    frame.time_us = last_time_us_;
     ++next_seq_;
     return true;
 }

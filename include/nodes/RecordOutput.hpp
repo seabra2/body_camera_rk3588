@@ -14,13 +14,13 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace nodes {
 
 struct RecordOutputConfig {
     std::string ffmpeg = "ffmpeg";
     media::VideoCodec codec = media::VideoCodec::H264;
-    std::uint32_t fps = 30;
     std::uint32_t bitrate = 0;
     std::string raw_path;  // 裸码流文件，空表示不保存
     std::string mp4_path;  // MP4 文件，空表示不生成；与 raw_path 至少有一个
@@ -41,8 +41,9 @@ struct RecordOutputConfig {
 //   编码线程 --writeVideo--+--> 裸码流队列 --> 文件
 //                          +--> MP4 队列 ----> ffmpeg --> MP4
 //                          +--> 推流队列 ----> ffmpeg --> RTSP
-//   音频线程 --------------+--> MP4、推流各自的音频队列
+//   音频线程 --------------+--> MP4 队列、推流队列
 //
+// 画面和声音都带采集时刻，两个 ffmpeg 按它封装，掉帧或丢失声音之后仍然对齐。
 // 只有本地录像失败才算失败。推流和麦克风出问题时录像继续。
 class RecordOutput {
 public:
@@ -73,7 +74,7 @@ public:
 private:
     bool openMp4();
     void startMuxers(bool with_audio);
-    void onAudioFrame(const PacketBuffer &packet);
+    void onAudioFrame(const TimedPacket &packet);
     void onAudioEnd();
 
     RecordOutputConfig config_;
@@ -82,10 +83,12 @@ private:
     std::unique_ptr<FfmpegMuxer> mp4_;
     DiskSyncer syncer_;
     RtspOutput rtsp_;
-    std::mutex start_mutex_;  // 保护下面三项。待机时，画面、声音和 begin() 来自三个线程
+    std::mutex start_mutex_;  // 保护下面几项。画面、声音和 begin() 来自三个线程
     PrerollBuffer preroll_;
     bool waiting_ = false;
     bool muxers_started_ = false;
+    std::vector<TimedPacket> early_;     // 封装启动之前的数据，从第一个关键帧开始，启动时一次写入
+    std::int64_t first_video_us_ = -1;   // 第一个关键帧的时刻，更早的声音没有用
     std::int64_t preroll_ms_ = 0;
     std::atomic<bool> audio_ok_{false};
     std::atomic<bool> local_failed_{false};

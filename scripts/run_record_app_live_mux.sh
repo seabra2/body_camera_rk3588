@@ -40,6 +40,7 @@ env（没有设置的项使用 config/ 中对应的配置）:
   RECORD_APP_RTSP_URL=rtsp://host:8554/live   同时推流
   RECORD_APP_DISABLE_AUDIO=1                  不录声音
   AUDIO_DEVICE=plughw:CARD=rockchipes8388,DEV=0
+  AUDIO_OFFSET_MS=0                           声音比画面早时用正数推后，晚时用负数提前，-2000 到 2000
   APPLY_REAL_CAMERA_IQ=0                      不修改系统的摄像头参数
   VERIFY=0                                    不校验录好的文件
 EOF_USAGE

@@ -39,6 +39,7 @@ private:
     std::uint64_t next_seq_ = 0;
     std::uint64_t first_timestamp_ns_ = 0;
     std::int64_t last_pts_ms_ = 0;
+    std::int64_t last_time_us_ = 0;
     int timeout_ms_ = 2000;
 };
 

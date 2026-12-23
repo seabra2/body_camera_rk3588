@@ -2,11 +2,13 @@
 // 不需要摄像头和麦克风，但 ffmpeg 要带 libx264 和 libx265。
 // 强制结束进程不等于断电：断电还会丢失没有写到磁盘的数据，这里验证不了。
 
+#include "nodes/ProcessNode.hpp"
 #include "nodes/RecordOutput.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +18,7 @@
 #include <functional>
 #include <iterator>
 #include <new>
+#include <sstream>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -53,9 +56,28 @@ std::string g_dir;
         }                                                                    \
     } while (0)
 
-// 麦克风用正弦波代替，按真实速度输出
-const char *const kFakeArecord = R"(#!/bin/sh
-exec ffmpeg -nostdin -v error -re -f lavfi -i sine=r=16000 -f s16le -flush_packets 1 pipe:1
+// 假麦克风，和真实的 arecord 一样每 250 ms 送出一批。环境变量：
+// FAKE_MIC_STOP 是几秒后退出；FAKE_MIC_LOG 不为空时，只在第 2 秒和第 6 秒各响 0.3 秒，
+// 在第 3 秒丢掉 1 秒声音，并把开始录音的时刻写进这个文件。
+const char *const kFakeArecord = R"(#!/usr/bin/env python3
+import array, math, os, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+stop, log = float(os.environ.get("FAKE_MIC_STOP", "1000")), os.environ.get("FAKE_MIC_LOG", "")
+rate, period = 16000, 4000
+start = time.monotonic()
+if log:
+    open(log, "w").write(str(start))
+end = 0
+while end < stop * rate:
+    begin, end = end, end + period
+    time.sleep(max(0.0, start + end / rate - time.monotonic()))
+    if log and 3 * rate <= begin < 4 * rate:
+        continue
+    loud = lambda i: not log or 2.0 <= i / rate < 2.3 or 6.0 <= i / rate < 6.3
+    data = array.array("h", [int(12000 * math.sin(i * 0.4)) if loud(i) else 0 for i in range(begin, end)])
+    sys.stdout.buffer.write(data.tobytes())
+    sys.stdout.flush()
 )";
 
 template <typename T>
@@ -139,27 +161,37 @@ nodes::RecordOutputConfig makeConfig(const std::string &name, VideoCodec codec, 
     nodes::RecordOutputConfig config;
     config.mp4_path = g_dir + "/" + name + "/a.mp4";
     config.codec = codec;
-    config.fps = kFps;
     config.segment_seconds = kSegmentSeconds;
     config.audio_enabled = audio;
     return config;
 }
 
-// 按真实速度送入 count 帧，返回实际送入的帧数。before_frame 在每帧之前调用
+// 按真实速度送入 count 帧，返回实际送入的帧数。before_frame 在每帧之前调用。
+// 从第 g_pause_at 帧起，摄像头停顿 1 秒
+int g_pause_at = 1000000;
+std::int64_t g_first_frame_us = 0;
+
+std::int64_t frameOffsetUs(int i)
+{
+    return static_cast<std::int64_t>(i) * 1000000 / kFps + (i >= g_pause_at ? 1000000 : 0);
+}
+
 int writeFrames(nodes::RecordOutput &output, VideoCodec codec, int count,
                 const std::function<void(int)> &before_frame = [](int) {})
 {
     const std::vector<Bytes> frames = loadFrames(sourcePath(codec), codec);
     CHECK(static_cast<int>(frames.size()) >= count);
     const Clock::time_point start = Clock::now();
+    g_first_frame_us = std::chrono::duration_cast<std::chrono::microseconds>(start.time_since_epoch()).count();
     for (int i = 0; i < std::min(count, static_cast<int>(frames.size())); ++i) {
-        std::this_thread::sleep_until(start + std::chrono::milliseconds(i * 1000 / kFps));
+        std::this_thread::sleep_until(start + std::chrono::microseconds(frameOffsetUs(i)));
         before_frame(i);
         const Bytes &frame = frames[static_cast<std::size_t>(i)];
         media::EncodedVideoPacket packet;
         packet.data = const_cast<std::uint8_t *>(frame.data());
         packet.size = frame.size();
         packet.keyframe = i % kGop == 0;
+        packet.time_us = g_first_frame_us + frameOffsetUs(i);
         if (!output.writeVideo(packet)) {
             return i;
         }
@@ -291,6 +323,115 @@ void testWithoutSegments()
     CHECK(packetCount(config.mp4_path, "a") > 0 && decodeErrors(config.mp4_path).empty());
 }
 
+std::vector<double> videoTimes(const std::string &path)
+{
+    std::istringstream lines(run("ffprobe -v error -show_entries packet=pts_time -of csv=p=0 -select_streams v " + quoted(path)));
+    std::vector<double> times;
+    for (std::string line; std::getline(lines, line);) {
+        times.push_back(std::atof(line.c_str()));
+    }
+    return times;
+}
+
+// 声音重新响起的时刻
+std::vector<double> beepTimes(const std::string &path)
+{
+    const std::string text = run("ffmpeg -nostdin -hide_banner -i " + quoted(path) + " -vn -af silencedetect=n=-30dB:d=0.3 -f null -");
+    const std::string mark = "silence_end: ";
+    std::vector<double> times;
+    for (std::size_t pos = text.find(mark); pos != std::string::npos; pos = text.find(mark, pos + 1U)) {
+        times.push_back(std::atof(text.c_str() + pos + mark.size()));
+    }
+    return times;
+}
+
+// 摄像头停顿 1 秒，麦克风在另一个时刻丢掉 1 秒声音，之后画面和声音仍在各自的时刻。
+// 推流由另一个 ffmpeg 接收并保存，它中途才接上，所以以停顿的位置为准检查。
+void testSync(bool rtsp)
+{
+    const std::string name = rtsp ? "sync_rtsp" : "sync";
+    const std::string received = g_dir + "/received.mkv";
+    nodes::RecordOutputConfig config = makeConfig(name, VideoCodec::H264, true);
+    config.segment_seconds = 0;
+    nodes::ProcessNode receiver;
+    if (rtsp) {
+        config.rtsp_url = "rtsp://127.0.0.1:" + std::to_string(20000 + ::getpid() % 20000) + "/live";
+        CHECK(receiver.start({"ffmpeg", "-nostdin", "-v", "error", "-rtsp_flags", "listen", "-i", config.rtsp_url, "-c", "copy", received}));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    g_pause_at = 125;  // 4.2 秒处
+    const double resumed = static_cast<double>(frameOffsetUs(g_pause_at)) / 1e6;
+    const std::string log = g_dir + "/" + name + "_mic";
+    ::setenv("FAKE_MIC_LOG", log.c_str(), 1);
+    const int sent = 200;
+    nodes::RecordOutput output;
+    CHECK(output.open(config) && writeFrames(output, config.codec, sent) == sent && output.finish());
+    CHECK(!rtsp || receiver.wait(5000));
+
+    const std::string path = rtsp ? received : config.mp4_path;
+    const std::vector<double> times = videoTimes(path);
+    const auto after = std::adjacent_find(times.begin(), times.end(), [](double a, double b) { return b - a > 0.9; });
+    CHECK(after != times.end());
+    if (after == times.end()) {
+        return;
+    }
+    const double shift = *(after + 1) - resumed;  // 文件中的时间减去录像中的时间
+    if (!rtsp) {
+        double worst = 0.0;
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            worst = std::max(worst, std::fabs(times[i] - static_cast<double>(frameOffsetUs(static_cast<int>(i))) / 1e6));
+        }
+        CHECK(times.size() == static_cast<std::size_t>(sent) && worst < 0.002);
+    }
+
+    double mic_start = 0.0;
+    std::ifstream(log) >> mic_start;
+    const double base = mic_start - static_cast<double>(g_first_frame_us) / 1e6 + shift;
+    const std::vector<double> beeps = beepTimes(path);
+    for (const double at : {2.0, 6.0}) {
+        double error = 1000.0;
+        for (const double beep : beeps) {
+            error = std::fabs(beep - base - at) < std::fabs(error) ? beep - base - at : error;
+        }
+        std::printf("%s: %zu frames, beep at %.0f s, error=%.0f ms\n", name.c_str(), times.size(), at, error * 1000.0);
+        CHECK(std::fabs(error) < (rtsp ? 0.1 : 0.045));
+    }
+    // 刚接上时，ffmpeg 接收端给开头几帧相同的时间，检查时间的 null 输出会报错，所以重新编排时间后再解码
+    CHECK(rtsp ? run("ffmpeg -nostdin -v error -i " + quoted(path) + " -map 0:v -vf setpts=N/30/TB -f null -").empty()
+               : decodeErrors(path).empty());
+}
+
+// 麦克风在 2.5 秒后失灵：画面继续录，而且不能因为等声音而迟迟不写进文件
+void testMicrophoneDies(bool killed)
+{
+    ::setenv("FAKE_MIC_STOP", "2.5", 1);
+    const std::string name = killed ? "mic_dies_killed" : "mic_dies";
+    const nodes::RecordOutputConfig config = makeConfig(name, VideoCodec::H264, true);
+    const int sent = 3 * kSegmentFrames + 40;
+    nodes::RecordOutput output;
+    CHECK(output.open(config));
+    writeFrames(output, config.codec, sent, [&](int index) {
+        if (killed && index == sent - 5) {
+            const pid_t pid = findFfmpeg(g_dir + "/" + name + "/");
+            CHECK(pid > 0 && ::kill(pid, SIGKILL) == 0);
+        }
+    });
+    CHECK(std::string(output.audioStatus()) == "unavailable");
+    CHECK(output.finish() != killed);
+    if (killed) {
+        checkInterrupted(name, config.mp4_path, sent - 5);
+        return;
+    }
+    const std::vector<std::string> segments = segmentsOf(config.mp4_path);
+    CHECK(segments.size() == 4U);
+    int total = 0;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        total += packetCount(segments[i], "v");
+        CHECK(decodeErrors(segments[i]).empty() && (packetCount(segments[i], "a") > 0) == (i < 2U));
+    }
+    CHECK(total == sent);
+}
+
 // 录到第 frame 帧时强制结束 ffmpeg
 void testMuxerKilled(int frame)
 {
@@ -361,6 +502,10 @@ int main()
         testSegments,
         testHevcAndSpecialPath,
         testWithoutSegments,
+        [] { testSync(false); },
+        [] { testSync(true); },
+        [] { testMicrophoneDies(false); },
+        [] { testMicrophoneDies(true); },
         [] { testMuxerKilled(50); },
         [] { testMuxerKilled(kSegmentFrames + 3); },
         [] { testMuxerKilled(2 * kSegmentFrames + 44); },

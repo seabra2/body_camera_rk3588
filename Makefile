@@ -76,6 +76,7 @@ OUTPUT_CPP_SRCS := \
 	src/nodes/DiskSyncer.cpp \
 	src/nodes/FfmpegMuxer.cpp \
 	src/nodes/PacketWriter.cpp \
+	src/nodes/AudioClock.cpp \
 	src/nodes/PrerollBuffer.cpp \
 	src/nodes/ProcessNode.cpp \
 	src/nodes/RecordOutput.cpp \

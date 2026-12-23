@@ -21,11 +21,11 @@ RtspOutput::~RtspOutput()
     stop();
 }
 
-void RtspOutput::start(const FfmpegMuxerConfig &config, std::size_t max_video_bytes, int retry_delay_ms)
+void RtspOutput::start(const FfmpegMuxerConfig &config, std::size_t max_queued_bytes, int retry_delay_ms)
 {
     config_ = config;
     config_.rtsp = true;
-    max_video_bytes_ = max_video_bytes;
+    max_queued_bytes_ = max_queued_bytes;
     retry_delay_ms_ = retry_delay_ms;
     state_ = State::Connecting;
     thread_ = std::thread(&RtspOutput::run, this);
@@ -43,27 +43,17 @@ void RtspOutput::stop()
     }
 }
 
-void RtspOutput::writeVideo(const PacketBuffer &packet, bool keyframe)
+void RtspOutput::write(const TimedPacket &packet)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!active_ || broken_ || (waiting_keyframe_ && !keyframe)) {
+    if (!active_ || broken_ || (waiting_keyframe_ && !packet.keyframe)) {
         return;
     }
     waiting_keyframe_ = false;
-    if (!active_->video().push(packet, 0)) {
-        // 不丢掉中间几帧继续推：裸码流没有时间戳，丢帧后音画会一直错开。直接重连最干净。
-        markBroken(active_->video().failed() ? "connection lost" : "server too slow");
-    }
-}
-
-void RtspOutput::writeAudio(const PacketBuffer &packet)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!active_ || broken_ || waiting_keyframe_ || !config_.audio) {
-        return;
-    }
-    if (!active_->audio().push(packet, 0)) {
-        markBroken("audio stalled");
+    if (!active_->write(packet, 0)) {
+        // 不丢掉几帧继续推：后面的画面要等下一个关键帧才能恢复，而且积压的数据已经过时。
+        // 直接重连，从最新的关键帧开始，延迟不会越积越大。
+        markBroken(active_->failed() ? "connection lost" : "server too slow");
     }
 }
 
@@ -71,9 +61,6 @@ void RtspOutput::endAudio()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     config_.audio = false;
-    if (active_) {
-        active_->audio().requestFinish();
-    }
 }
 
 RtspOutput::State RtspOutput::state() const
@@ -115,15 +102,12 @@ void RtspOutput::run()
     while (!stopping_) {
         const FfmpegMuxerConfig config = config_;
         lock.unlock();
-        FfmpegMuxer muxer(max_video_bytes_);
+        FfmpegMuxer muxer(max_queued_bytes_);
         const bool started = muxer.start(config);
         lock.lock();
 
         if (started) {
             const auto started_at = std::chrono::steady_clock::now();
-            if (config.audio && !config_.audio) {
-                muxer.audio().requestFinish();  // 启动期间音频刚好结束
-            }
             active_ = &muxer;
             waiting_keyframe_ = true;
             broken_ = false;

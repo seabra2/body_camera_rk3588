@@ -79,6 +79,7 @@ media::MediaFrame describe(Bytes &data, unsigned width, unsigned height, unsigne
     frame.stride_uv = stride_uv;
     frame.format = format;
     frame.pts_ms = 1234;
+    frame.time_us = 5678;
     frame.seq = 56;
     return frame;
 }
@@ -301,7 +302,7 @@ void testNoTransform()
         CHECK(node.process(input, output));
         CHECK(output.data == input.data);  // 原地处理，没有拷贝整帧
         CHECK(output.size == tight.size() && std::memcmp(output.data, tight.data(), tight.size()) == 0);
-        CHECK(output.stride_y == 64 && output.stride_uv == 64 && output.pts_ms == 1234 && output.seq == 56);
+        CHECK(output.stride_y == 64 && output.stride_uv == 64 && output.pts_ms == 1234 && output.time_us == 5678 && output.seq == 56);
     }
     CHECK(g_fake_rga.checks == 0);
 

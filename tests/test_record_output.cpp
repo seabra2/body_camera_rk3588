@@ -4,12 +4,15 @@
 #include "media/AnnexB.hpp"
 #include "nodes/FfmpegMuxer.hpp"
 #include "nodes/AdtsSplitter.hpp"
+#include "nodes/AudioClock.hpp"
 #include "nodes/PrerollBuffer.hpp"
 #include "nodes/RecordOutput.hpp"
+#include "ts_reader.hpp"
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -46,11 +49,7 @@ std::string g_dir;
 const char *const kFakeFfmpeg = R"(#!/bin/bash
 out="${@: -1}"
 echo "$*" >>"$FAKE_DIR/calls"
-save() {
-  [[ " $* " == *" pipe:4 "* ]] && { cat <&4 >"$name.audio" & }
-  cat <&3 >"$name"
-  wait
-}
+save() { cat <&3 >"$name"; }
 case "$out" in
   pipe:1) exec cat ;;
   *fail.mp4) exit 1 ;;
@@ -69,7 +68,7 @@ trap 'exit 1' INT TERM
 case "$FAKE_AUDIO" in
   silent) while :; do sleep 0.05; done ;;
   broken) exit 1 ;;
-  dies) for i in 1 2 3; do cat "$FAKE_DIR/frame"; done; exit 1 ;;
+  dies) for i in {1..20}; do cat "$FAKE_DIR/frame"; done; exit 1 ;;
   *) while :; do cat "$FAKE_DIR/frame"; sleep 0.02; done ;;
 esac
 )";
@@ -90,6 +89,24 @@ bool contains(const std::string &path, const std::string &text)
 {
     const Bytes data = readFile(path);
     return std::search(data.begin(), data.end(), text.begin(), text.end()) != data.end();
+}
+
+// 假 ffmpeg 保存的是送给它的 MPEG-TS，取出其中的画面和声音
+TsContent readTs(const std::string &path)
+{
+    const TsContent content = parseTs(readFile(path));
+    CHECK(content.error.empty());
+    return content;
+}
+
+Bytes videoOf(const std::string &path)
+{
+    return TsContent::join(readTs(path).video);
+}
+
+std::int64_t nowUs()
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count();
 }
 
 double msSince(Clock::time_point start)
@@ -132,6 +149,7 @@ nodes::PacketBuffer packetOf(std::size_t size, std::uint8_t value)
 struct Video {
     Bytes sent;
     double max_write_ms = 0.0;
+    double last_ms = 0.0;  // 最后一帧和第一帧的时间差
 
     bool write(nodes::RecordOutput &output, int frames, std::size_t size = 1000, int interval_ms = 5)
     {
@@ -144,6 +162,9 @@ struct Video {
             packet.data = data.data();
             packet.size = data.size();
             packet.keyframe = key;
+            packet.time_us = nowUs();
+            first_us_ = index_ == 0 ? packet.time_us : first_us_;
+            last_ms = static_cast<double>(packet.time_us - first_us_) / 1000.0;
             const Clock::time_point start = Clock::now();
             const bool ok = output.writeVideo(packet);
             max_write_ms = std::max(max_write_ms, msSince(start));
@@ -158,6 +179,7 @@ struct Video {
 
 private:
     int index_ = 0;
+    std::int64_t first_us_ = 0;
 };
 
 nodes::RecordOutputConfig makeConfig(const std::string &name, const char *rtsp = "", const char *audio = nullptr)
@@ -337,48 +359,102 @@ void testDiskSyncer()
 
 void testPrerollBuffer()
 {
-    using std::chrono::milliseconds;
-    const Clock::time_point zero = Clock::now();
-    const auto at = [&](int ms) { return zero + milliseconds(ms); };
-    // 画面每 100 ms 一帧，每秒一个关键帧，内容是帧号；声音每帧 64 ms，每 4 帧一批到达
-    const auto fill = [&](nodes::PrerollBuffer &buffer, int end_ms, int first_ms = 0) {
+    // 画面每 100 ms 一帧，每秒一个关键帧，内容是帧号；声音每帧 64 ms，录下后 200 ms 才到达
+    const auto fill = [](nodes::PrerollBuffer &buffer, int end_ms, int first_ms = 0) {
         for (int ms = first_ms; ms < end_ms; ++ms) {
             if (ms % 100 == 0) {
-                buffer.addVideo(packetOf(10, static_cast<std::uint8_t>(ms / 100)), ms % 1000 == 0, at(ms));
+                buffer.add({packetOf(10, static_cast<std::uint8_t>(ms / 100)), ms * 1000, false, ms % 1000 == 0});
             }
-            if (ms > 0 && ms % 256 == 0) {
-                for (int i = 4; i > 0; --i) {
-                    buffer.addAudio(packetOf(1, static_cast<std::uint8_t>(ms / 64 - i)), at(ms));  // 第 n 帧从 n*64 ms 开始
-                }
+            if (ms >= 200 && (ms - 200) % 64 == 0) {
+                buffer.add({packetOf(1, static_cast<std::uint8_t>((ms - 200) / 64)), (ms - 200) * 1000, true, false});
             }
         }
     };
+    const auto check = [](const std::vector<nodes::TimedPacket> &packets, std::int64_t first_ms, std::size_t video, std::size_t audio) {
+        CHECK(!packets.empty() && packets.front().keyframe && packets.front().time_us == first_ms * 1000);
+        CHECK(std::is_sorted(packets.begin(), packets.end(),
+                             [](const nodes::TimedPacket &a, const nodes::TimedPacket &b) { return a.time_us < b.time_us; }));
+        const auto count = std::count_if(packets.begin(), packets.end(), [](const nodes::TimedPacket &packet) { return packet.audio; });
+        CHECK(static_cast<std::size_t>(count) == audio && packets.size() == video + audio);
+    };
     {
-        nodes::PrerollBuffer buffer(milliseconds(2000), 100000, std::chrono::microseconds(64000));
+        nodes::PrerollBuffer buffer(2000000, 100000);
         fill(buffer, 5550);
-        const nodes::PrerollBuffer::Content content = buffer.take(at(5550));
-        CHECK(content.duration == milliseconds(2550));  // 关键帧在 3 秒处
-        CHECK(content.video.size() == 26U && content.video.front()->front() == 30U && content.video.back()->front() == 55U);
-        // 从 3 秒处的声音开始，误差不超过半帧
-        CHECK(!content.audio.empty() && std::abs(content.audio.front()->front() * 64 - 3000) <= 32);
-        CHECK(!content.audio.empty() && content.audio.back()->front() == 83U);  // 最后一批在 5376 ms 到达
-        CHECK(buffer.take(at(5600)).video.empty());
+        check(buffer.take(), 3000, 26U, 37U);  // 声音从 3008 ms 到 5312 ms
+        CHECK(buffer.take().empty());
     }
     {
         // 占用内存超过上限时提前丢弃，仍然从关键帧开始
-        nodes::PrerollBuffer buffer(milliseconds(4000), 150, std::chrono::microseconds(64000));
+        nodes::PrerollBuffer buffer(4000000, 150);
         fill(buffer, 5450);
-        const nodes::PrerollBuffer::Content content = buffer.take(at(5450));
-        CHECK(content.video.size() == 15U && content.video.front()->front() == 40U);
+        check(buffer.take(), 4000, 15U, 20U);
     }
     {
-        // 第一个关键帧之前的数据没有用；没有画面时声音也不能一直积累
-        nodes::PrerollBuffer buffer(milliseconds(2000), 100000, std::chrono::microseconds(64000));
+        // 第一个关键帧之前的数据没有用
+        nodes::PrerollBuffer buffer(2000000, 100000);
         fill(buffer, 1450, 500);
-        const nodes::PrerollBuffer::Content content = buffer.take(at(1450));
-        CHECK(content.video.size() == 5U && content.video.front()->front() == 10U);
-        CHECK(!content.audio.empty() && content.audio.front()->front() >= 15U);
+        check(buffer.take(), 1000, 5U, 4U);
     }
+}
+
+// 模拟声卡每 period_ms 送来一批声音。编码器在一帧开头之后再收到 3 帧时长的声音才送出它。
+// drift_ppm 是声卡时钟的误差；lost_at_s 时丢掉 1 秒；late_at_s 时系统卡住 1.5 秒，但没有丢声音。
+// 返回 [check_from_s, end_s) 中推算结果的最大误差，毫秒。
+double worstClockError(std::uint32_t rate, int period_ms, double drift_ppm, double end_s, double check_from_s,
+                       double lost_at_s = 1e9, double late_at_s = 1e9)
+{
+    nodes::AudioClock clock(rate, 0);
+    const double frame_s = 1024.0 / rate;
+    const double base_s = 1000.0;
+    double worst = 0.0;
+    std::int64_t last = 0;
+    for (std::int64_t i = 0;; ++i) {
+        // 采样计数对应的真实时刻
+        const auto realTime = [&](double sample_s) {
+            const double real = sample_s * (1.0 + drift_ppm / 1e6);
+            return real >= lost_at_s ? real + 1.0 : real;
+        };
+        const double begin = realTime(static_cast<double>(i - 1) * frame_s);
+        if (begin >= end_s) {
+            return worst;
+        }
+        const double period = period_ms / 1000.0;
+        const double ready = std::ceil(static_cast<double>(i + 2) * frame_s / period - 1e-9) * period;
+        double arrival = realTime(ready);
+        if (arrival >= late_at_s && arrival < late_at_s + 1.5) {
+            arrival = late_at_s + 1.5;
+        }
+        const std::int64_t stamp = clock.stamp(static_cast<std::int64_t>((base_s + arrival) * 1e6));
+        CHECK(stamp > last);
+        last = stamp;
+        if (begin >= check_from_s) {
+            worst = std::max(worst, std::fabs(static_cast<double>(stamp) / 1000.0 - (base_s + begin) * 1000.0));
+        }
+    }
+}
+
+void testAudioClock()
+{
+    CHECK(worstClockError(16000, 250, 0.0, 60.0, 5.0) < 10.0);
+    CHECK(worstClockError(48000, 250, 0.0, 60.0, 5.0) < 10.0);
+    CHECK(worstClockError(44100, 125, 0.0, 60.0, 5.0) < 10.0);
+    CHECK(worstClockError(16000, 250, 0.0, 60.0, 0.0) < 130.0);  // 刚开始只有一批数据，误差较大
+    // 声卡快或慢万分之二，录 1 小时：不校正时会差 720 ms
+    CHECK(worstClockError(16000, 250, 200.0, 3600.0, 5.0) < 10.0);
+    CHECK(worstClockError(16000, 250, -200.0, 3600.0, 5.0) < 10.0);
+    // 丢失声音约 1 秒后改正；系统暂时卡住时不能误判
+    CHECK(worstClockError(16000, 250, 0.0, 30.0, 17.0, 10.0) < 10.0);
+    CHECK(worstClockError(16000, 250, 0.0, 30.0, 11.5, 10.0) < 130.0);
+    CHECK(worstClockError(16000, 250, 0.0, 30.0, 5.0, 1e9, 10.0) < 10.0);
+
+    // 停止时编码器提前送出剩余的帧，不能因此改变时间
+    nodes::AudioClock clock(16000, 40000);
+    std::int64_t last = 0;
+    for (int i = 0; i < 100; ++i) {
+        last = clock.stamp(1000000 + i * 64000);
+    }
+    CHECK(last == 1000000 + 99 * 64000 - 3 * 64000 + 40000);
+    CHECK(clock.stamp(1000000 + 99 * 64000, false) == last + 64000);
 }
 
 // ---------- 整体行为 ----------
@@ -399,16 +475,16 @@ void testMuxerArgs()
     const auto has = [](const std::string &text, const char *part) { return text.find(part) != std::string::npos; };
 
     // 推流必须重新编码音频，否则 ffmpeg 报 "AAC with no global headers"；本地录像不重新编码
-    CHECK(has(args(true, true), "-c copy -c:a aac ") && has(args(true, true), "-analyzeduration 1000000 "));
-    CHECK(!has(args(true, false), "-c:a") && !has(args(true, false), "pipe:4"));
+    CHECK(has(args(true, true), "-c copy -c:a aac ") && has(args(true, true), "aresample=async"));
+    CHECK(!has(args(true, false), "-c:a") && !has(args(true, false), "0:a:0"));
     CHECK(has(args(false, true), "-bsf:a aac_adtstoasc ") && !has(args(true, true), "-bsf:a"));
     CHECK(!has(args(false, false), "-bsf:a"));
-    CHECK(!has(args(false, true), "-c:a") && has(args(false, true), "-analyzeduration 100000 "));
+    CHECK(!has(args(false, true), "-c:a") && !has(args(false, true), "aresample"));
 
     // 不分段时也要分片，中断后才能播放。推流不受分段影响
     CHECK(has(args(false, true), "-movflags +frag_keyframe+empty_moov") && !has(args(false, true), "-f segment"));
     CHECK(has(args(false, true, 60), "-f segment -segment_time 60 "));
-    CHECK(has(args(false, true, 60), "-segment_format_options movflags=+frag_keyframe+empty_moov"));
+    CHECK(has(args(false, true, 60), "-segment_format_options movflags=+frag_keyframe+empty_moov+default_base_moof:max_interleave_delta="));
     CHECK(!has(args(true, true, 60), "segment") && !has(args(true, true), "movflags"));
 }
 
@@ -423,17 +499,21 @@ void testEverythingWorks()
     CHECK(std::string(output.rtspStatus()) == "streaming" && std::string(output.audioStatus()) == "ok");
     CHECK(output.finish() && output.finish());
     CHECK(!output.writeVideo({}));
-    CHECK(readFile(config.mp4_path) == video.sent && readFile(config.raw_path) == video.sent);
-    CHECK(output.writerStats().bytes == video.sent.size());
+    CHECK(readFile(config.raw_path) == video.sent);
+    CHECK(output.writerStats().bytes == readFile(config.mp4_path).size());
     CHECK(output.syncStats().syncs >= 3 && output.syncStats().files == 1 && output.syncStats().errors == 0);
 
-    const Bytes audio = readFile(config.mp4_path + ".audio");
-    CHECK(audio.size() >= 40U * 20U && audio.size() % 40U == 0U && audio[0] == 0xFF);
+    const TsContent saved = readTs(config.mp4_path);
+    CHECK(TsContent::join(saved.video) == video.sent && saved.video.size() == 60U && saved.audio.size() >= 20U);
+    CHECK(!saved.audio.empty() && saved.audio[0].data.size() == 40U && saved.audio[0].data[0] == 0xFF);
+    CHECK(!saved.audio.empty() && saved.audio[0].seconds >= saved.video[0].seconds);
+    // 时间来自采集时刻，不是固定的 30 帧/秒
+    CHECK(!saved.video.empty() && std::fabs((saved.video.back().seconds - saved.video[0].seconds) * 1000.0 - video.last_ms) < 1.0);
     // 推流从某个关键帧开始，之后与录像一致
-    const Bytes rtsp = readFile(g_dir + "/rtsp");
+    const Bytes rtsp = videoOf(g_dir + "/rtsp");
     CHECK(rtsp.size() > 5000 && rtsp[4] == 0x65);
     CHECK(rtsp.size() <= video.sent.size() && std::equal(rtsp.rbegin(), rtsp.rend(), video.sent.rbegin()));
-    CHECK(contains(g_dir + "/calls", "-f h264") && contains(g_dir + "/calls", "-rtsp_transport tcp"));
+    CHECK(contains(g_dir + "/calls", "-f mpegts") && contains(g_dir + "/calls", "-rtsp_transport tcp"));
 }
 
 // 假 ffmpeg 不会分段，这里只检查文件名和推流参数。真实的分段见 test_segment_recording
@@ -480,11 +560,12 @@ void testPreroll()
         CHECK(output.begin(path) && !output.begin(path) && output.recordPath() == path);
         CHECK(output.prerollMs() >= 1000 && output.prerollMs() < 1300);
         CHECK(video.write(output, 30, 1000, 10) && output.finish());
-        const Bytes saved = readFile(path);
+        const TsContent content = readTs(path);
+        const Bytes saved = TsContent::join(content.video);
         CHECK(saved.size() > video.sent.size() - before + 50000U && saved.size() < video.sent.size());
         CHECK(saved.size() > 4U && saved[4] == 0x65);  // 从关键帧开始
         CHECK(saved.size() <= video.sent.size() && std::equal(saved.rbegin(), saved.rend(), video.sent.rbegin()));
-        CHECK(readFile(path + ".audio").size() >= 40U * 20U);
+        CHECK(content.audio.size() >= 20U);
     }
     // 麦克风不可用时只录画面
     for (const char *audio : {"broken", "silent"}) {
@@ -497,7 +578,8 @@ void testPreroll()
         Video video;
         CHECK(output.open(config) && video.write(output, 60, 1000, 10));
         CHECK(output.begin(target) && video.write(output, 20, 1000, 5) && output.finish());
-        CHECK(readFile(target) == video.sent && ::access((target + ".audio").c_str(), F_OK) != 0);
+        const TsContent saved = readTs(target);
+        CHECK(TsContent::join(saved.video) == video.sent && saved.audio_type == 0);
     }
     {
         // 一直没有开始：没有文件，也不算失败
@@ -528,7 +610,7 @@ void testRtspStalled()
     CHECK(std::string(output.rtspStatus()) == "reconnecting");
     const Clock::time_point start = Clock::now();
     CHECK(output.finish() && msSince(start) < 6000);
-    CHECK(readFile(config.mp4_path) == video.sent);
+    CHECK(videoOf(config.mp4_path) == video.sent);
 }
 
 void testRtspRefusedOrMissing()
@@ -537,7 +619,7 @@ void testRtspRefusedOrMissing()
     nodes::RecordOutput output;
     Video video;
     CHECK(output.open(config) && video.write(output, 100));
-    CHECK(output.finish() && readFile(config.mp4_path) == video.sent);
+    CHECK(output.finish() && videoOf(config.mp4_path) == video.sent);
     CHECK(std::string(output.rtspStatus()) == "disabled");
 }
 
@@ -548,8 +630,8 @@ void testRtspReconnects()
     Video video;
     CHECK(output.open(config));
     CHECK(video.write(output, 200, 1000, 10));
-    CHECK(output.finish() && readFile(config.mp4_path) == video.sent);
-    const Bytes rtsp = readFile(g_dir + "/rtsp");
+    CHECK(output.finish() && videoOf(config.mp4_path) == video.sent);
+    const Bytes rtsp = videoOf(g_dir + "/rtsp");
     CHECK(rtsp.size() > 10000 && rtsp.size() < video.sent.size() && rtsp[4] == 0x65);
     CHECK(!rtsp.empty() && std::equal(rtsp.rbegin(), rtsp.rend(), video.sent.rbegin()));
 }
@@ -562,9 +644,9 @@ void testMicrophoneProblems()
         Video video;
         CHECK(output.open(config) && video.write(output, 100, 1000, 10));
         CHECK(std::string(output.audioStatus()) == "unavailable");
-        CHECK(output.finish() && readFile(config.mp4_path) == video.sent);
+        CHECK(output.finish() && videoOf(config.mp4_path) == video.sent);
         // 一帧音频都没有时，封装不应再等待音频
-        CHECK(contains(g_dir + "/calls", "pipe:4") == (std::strcmp(mode, "dies") == 0));
+        CHECK(contains(g_dir + "/calls", "0:a:0") == (std::strcmp(mode, "dies") == 0));
     }
 }
 
@@ -576,7 +658,7 @@ void testStopImmediately()
     const Clock::time_point start = Clock::now();
     CHECK(output.open(config) && video.write(output, 2));
     CHECK(output.finish() && msSince(start) < 3000);  // 还没等到第一帧音频就停止，视频仍要保存
-    CHECK(readFile(config.mp4_path) == video.sent);
+    CHECK(videoOf(config.mp4_path) == video.sent);
 }
 
 void testLocalFailureIsReported()
@@ -639,6 +721,7 @@ int main(int argc, char **argv)
         {"writer", testPacketWriter},
         {"syncer", testDiskSyncer},
         {"preroll_buffer", testPrerollBuffer},
+        {"audio_clock", testAudioClock},
         {"preroll", testPreroll},
         {"args", testMuxerArgs},
         {"normal", testEverythingWorks},
