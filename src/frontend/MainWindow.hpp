@@ -85,6 +85,7 @@ private:
     QLabel *message_ = nullptr;
     QPushButton *start_button_ = nullptr;
     QPushButton *stop_button_ = nullptr;
+    QPushButton *mark_button_ = nullptr;
     QPushButton *profile_button_ = nullptr;
     QPushButton *refresh_button_ = nullptr;
 };

@@ -13,6 +13,7 @@ constexpr int kMaxReadFailures = 5;
 constexpr int kStartTimeoutMs = 20000;
 constexpr int kStopTimeoutMs = 30000;  // 脚本要等录像文件封装完成
 constexpr int kPreviewTimeoutMs = 10000;
+constexpr int kMarkedNoticeMs = 2000;
 
 QString envOr(const char *name, const QString &fallback)
 {
@@ -128,6 +129,24 @@ void RecorderController::stop()
     runRecordScript("stop", {}, kStopTimeoutMs);
 }
 
+void RecorderController::mark()
+{
+    if (!canMark()) {
+        return;
+    }
+    if (config_.mock) {
+        marked_.start();
+        emit changed();
+        return;
+    }
+    runRecordScript("mark", {}, kStartTimeoutMs);
+}
+
+bool RecorderController::justMarked() const
+{
+    return marked_.isValid() && marked_.elapsed() < kMarkedNoticeMs;
+}
+
 void RecorderController::refresh()
 {
     if (!config_.mock && !pending_ && !runner_.busy()) {
@@ -158,25 +177,29 @@ bool RecorderController::selectProfile(int index)
 
 void RecorderController::runRecordScript(const QString &command, const QStringList &environment, int timeout_ms)
 {
-    const bool is_status = command == "status";
-    const QString action = is_status ? QStringLiteral("刷新状态")
-                                     : command == "start" ? QStringLiteral("开始录像") : QStringLiteral("停止录像");
+    const bool changes_phase = command == "start" || command == "stop";
+    const QString action = command == "start"  ? QStringLiteral("开始录像")
+                           : command == "stop" ? QStringLiteral("停止录像")
+                           : command == "mark" ? QStringLiteral("标记重点")
+                                               : QStringLiteral("刷新状态");
     ScriptCommand script;
     script.script = resolvePath("scripts/record_app_control.sh");
     script.argument = command;
     script.environment = environment + QStringList{"RECORD_APP_ROOT=" + config_.root, "RECORD_APP_STATUS_PATH=" + config_.status_path};
     script.timeout_ms = timeout_ms;
-    script.done = [this, is_status, action](bool ok, const QString &output) {
-        if (!is_status) {  // 刷新状态期间用户可能又点了开始，不能把它的等待标记清掉
+    script.done = [this, command, changes_phase, action](bool ok, const QString &output) {
+        if (changes_phase) {  // 刷新状态期间用户可能又点了开始，不能把它的等待标记清掉
             pending_ = false;
         }
         if (!ok) {
             // 脚本会附上后端日志，最后几行最有用
             control_error_ = QStringLiteral("%1失败：%2").arg(action, output.right(300));
+        } else if (command == "mark") {
+            marked_.start();
         }
         poll();
     };
-    if (!is_status) {
+    if (changes_phase) {
         pending_ = true;
         pending_phase_ = command == "start" ? Phase::Starting : Phase::Stopping;
     }

@@ -46,6 +46,7 @@ QPushButton { background: #2563eb; color: #ffffff; border: 1px solid #60a5fa; bo
     min-height: 42px; padding: 0 12px; font-size: 16px; font-weight: bold; }
 QPushButton:pressed { background: #1d4ed8; }
 QPushButton[role="stop"] { background: #b91c1c; border-color: #f87171; }
+QPushButton[role="mark"] { background: #b45309; border-color: #fbbf24; }
 QPushButton[role="plain"] { background: #1f2937; border-color: #64748b; }
 QPushButton:disabled { background: #334155; color: #94a3b8; border-color: #475569; }
 )";
@@ -258,12 +259,15 @@ QWidget *MainWindow::buildSidePanel()
 
     start_button_ = withRole(new QPushButton(QStringLiteral("开始录像")), "", "start");
     stop_button_ = withRole(new QPushButton(QStringLiteral("停止录像")), "stop", "stop");
+    mark_button_ = withRole(new QPushButton(QStringLiteral("标记重点")), "mark", "mark");
+    mark_button_->setToolTip(QStringLiteral("保留正在录的分段和前一段，空间不足时不会被删除"));
     profile_button_ = withRole(new QPushButton(QStringLiteral("录像配置")), "plain", "openProfiles");
     refresh_button_ = withRole(new QPushButton(QStringLiteral("刷新状态")), "plain", "refresh");
     auto *quit_button = withRole(new QPushButton(QStringLiteral("退出界面")), "plain", "quit");
     quit_button->setToolTip(QStringLiteral("只关闭界面，不停止正在进行的录像"));
     connect(start_button_, &QPushButton::clicked, this, [this]() { controller_.start(); });
     connect(stop_button_, &QPushButton::clicked, this, [this]() { controller_.stop(); });
+    connect(mark_button_, &QPushButton::clicked, this, [this]() { controller_.mark(); });
     connect(profile_button_, &QPushButton::clicked, this, [this]() { openConfigPage(); });
     connect(refresh_button_, &QPushButton::clicked, this, [this]() { controller_.refresh(); });
     connect(quit_button, &QPushButton::clicked, this, [this]() { close(); });
@@ -271,9 +275,10 @@ QWidget *MainWindow::buildSidePanel()
     auto *buttons = new QGridLayout;
     buttons->addWidget(start_button_, 0, 0);
     buttons->addWidget(stop_button_, 0, 1);
-    buttons->addWidget(profile_button_, 1, 0);
-    buttons->addWidget(refresh_button_, 1, 1);
-    buttons->addWidget(quit_button, 2, 0, 1, 2);
+    buttons->addWidget(mark_button_, 1, 0);
+    buttons->addWidget(profile_button_, 1, 1);
+    buttons->addWidget(refresh_button_, 2, 0);
+    buttons->addWidget(quit_button, 2, 1);
 
     auto *layout = new QVBoxLayout(panel);
     layout->setContentsMargins(10, 10, 10, 10);
@@ -419,6 +424,8 @@ void MainWindow::refreshView()
 
     start_button_->setEnabled(controller_.canStart());
     stop_button_->setEnabled(controller_.canStop());
+    mark_button_->setEnabled(controller_.canMark());
+    mark_button_->setText(controller_.justMarked() ? QStringLiteral("已标记 ✓") : QStringLiteral("标记重点"));
     profile_button_->setEnabled(controller_.canStart());
     refreshPreview();
 }

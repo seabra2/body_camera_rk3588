@@ -33,6 +33,7 @@ public:
     void begin();
     void start();
     void stop();
+    void mark();  // 把正在录的分段和前一段标记为重点，循环覆盖时不删除
     void refresh();
     bool selectProfile(int index);
     void idlePreviewLost();  // 空闲预览连不上，可能进程已经退出
@@ -41,6 +42,8 @@ public:
     Phase phase() const { return pending_ ? pending_phase_ : status_.phase; }
     bool canStart() const { return !pending_ && (status_.phase == Phase::Idle || status_.phase == Phase::Error); }
     bool canStop() const;
+    bool canMark() const { return !pending_ && status_.phase == Phase::Recording; }
+    bool justMarked() const;  // 刚标记成功，界面据此短暂提示
     const AppStatus &status() const { return status_; }
     const RecordProfiles &profiles() const { return profiles_; }
     QString message() const;  // 需要提醒用户的错误，没有时为空
@@ -72,6 +75,7 @@ private:
     QString idle_preview_error_;
     QElapsedTimer idle_preview_failed_;
     QElapsedTimer stale_checked_;
+    QElapsedTimer marked_;
     QTimer poll_timer_;
     ScriptRunner runner_;  // 放在最后，最先析构：它的回调会用到上面的成员
 };

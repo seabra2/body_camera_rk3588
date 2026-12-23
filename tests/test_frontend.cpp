@@ -420,9 +420,22 @@ void testRecordFlow()
     CHECK(env.contains("RECORD_APP_STATUS_PATH=" + project.config.status_path));
     CHECK(env.filter("RECORD_APP_LIVE_MUX_OUTPUT=" + project.path("media/test_output/record_app_gui_manual_")).size() == 1);
     CHECK(controller.previewUrl() == QUrl("http://127.0.0.1:18080/stream.mjpg"));
-    CHECK(controller.canStop() && controller.message().isEmpty());
+
+    // 标记重点不改变录像状态；失败时说明原因，录像照常
+    project.clearCalls();
+    CHECK(controller.canMark() && !controller.justMarked());
+    controller.mark();
+    CHECK(controller.phase() == Phase::Recording && controller.canStop() && !controller.previewUrl().isEmpty());
+    CHECK(waitFor([&]() { return controller.justMarked(); }));
+    CHECK(project.calls() == QStringList({"record mark", "record mark done"}) && controller.message().isEmpty());
+    CHECK(waitFor([&]() { return !controller.justMarked(); }));
+    write(project.path("fail_mark"), "");
+    controller.mark();
+    CHECK(waitFor([&]() { return controller.message().contains("标记重点失败：原因 mark"); }));
+    CHECK(!controller.justMarked() && controller.canStop());
+    CHECK(controller.canStop());
     runFor(300);
-    CHECK(project.calls().size() == 4);  // 录像期间不能启动空闲预览
+    CHECK(project.calls().filter("preview").isEmpty());  // 录像期间不能启动空闲预览
 
     controller.refresh();
     CHECK(controller.phase() == Phase::Recording && !controller.previewUrl().isEmpty());  // 刷新不影响预览
@@ -549,7 +562,7 @@ void testWindow()
     CHECK(window.size() == QSize(1024, 600));  // 内容没有把窗口撑大
     CHECK(textOf(window, "state") == "空闲" && textOf(window, "profile") == "1080p30");
     CHECK(textOf(window, "stream") == "未推流" && textOf(window, "duration") == "--:--:--");
-    CHECK(enabled(window, "start") && !enabled(window, "stop"));
+    CHECK(enabled(window, "start") && !enabled(window, "stop") && !enabled(window, "mark"));
 
     click(window, "openProfiles");
     window.findChild<QListWidget *>()->setCurrentRow(1);
@@ -568,8 +581,12 @@ void testWindow()
     CHECK(textOf(window, "capture") == "1280x720@29.97" && textOf(window, "live") == "● 录像");
     CHECK(window.findChild<QLabel *>("message")->isHidden());
 
+    click(window, "mark");
+    CHECK(waitFor([&]() { return window.findChild<QPushButton *>("mark")->text() == "已标记 ✓"; }));
+    CHECK(waitFor([&]() { return window.findChild<QPushButton *>("mark")->text() == "标记重点"; }));
+
     click(window, "stop");
-    CHECK(textOf(window, "state") == "正在保存");
+    CHECK(textOf(window, "state") == "正在保存" && !enabled(window, "mark"));
     CHECK(waitFor([&]() { return textOf(window, "state") == "空闲"; }));
     CHECK(textOf(window, "lastRecord").contains("1.0 MB，3 段") && textOf(window, "lastRecord").contains("a.mp4"));
     CHECK(waitFor([&]() { return project.calls().value(project.calls().size() - 1) == "preview start done"; }));
