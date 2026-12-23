@@ -53,6 +53,7 @@ private:
     QLabel *addInfoRow(QGridLayout *grid, const QString &title, const char *name);
 
     void refreshView();
+    void refreshHit();
     void refreshPreview();
     void openConfigPage();
     void applySettings();
@@ -73,6 +74,7 @@ private:
     QLabel *live_badge_ = nullptr;
     QLabel *duration_ = nullptr;
     QLabel *stream_badge_ = nullptr;
+    QLabel *hit_ = nullptr;
     QLabel *state_ = nullptr;
     QLabel *last_record_ = nullptr;
     QLabel *profile_ = nullptr;

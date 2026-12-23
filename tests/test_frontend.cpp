@@ -111,6 +111,12 @@ void testStatus()
     CHECK(status.disk_free_bytes == 64424509440LL);
     CHECK(qAbs(status.capture_fps - 29.97) < 0.001);
     CHECK(status.preview_url.isEmpty());
+    CHECK(status.last_hit_id.isEmpty() && status.last_hit_plate.isEmpty());
+
+    const AppStatus hit = parse(R"({"state":"running","last_hit_id":"a-1","last_hit_plate":"京A12345","last_hit_reason":"模拟：套牌",
+        "last_hit_time":"2026-12-23T10:23:45+0800"})");
+    CHECK(hit.last_hit_id == "a-1" && hit.last_hit_plate == "京A12345" && hit.last_hit_reason == "模拟：套牌");
+    CHECK(hit.last_hit_time == "2026-12-23T10:23:45+0800");
 
     AppStatus kept = status;
     QString error;
@@ -816,6 +822,79 @@ void testWindow()
     CHECK(!project.calls().contains("record stop"));
 }
 
+// 命中名单的提示：录像中有命中时才显示，停止后状态文件里还留着上一次的命中，不能再显示
+void testHitNotice(const QString &screenshots)
+{
+    FakeProject project;
+    const auto status = [](const char *state, const QByteArray &id, const QByteArray &plate, const QByteArray &reason) {
+        return QByteArray(R"({"state":")") + state + R"(","startup_state":"capturing","recording_active":true,"recording_elapsed_ms":754000,)"
+               R"("ai_status":"ok","audio_status":"ok","last_record_result":"stopped","last_record_path":"/x/a.mp4",)"
+               R"("last_hit_id":")" + id + R"(","last_hit_plate":")" + plate + R"(","last_hit_reason":")" + reason +
+               R"(","last_hit_time":"2026-12-23T10:23:45+0800"})";
+    };
+    const auto set = [&](const QByteArray &json) {  // 和后端一样先写临时文件再改名
+        write(project.path("status.new"), json);
+        CHECK(std::rename(project.path("status.new").toUtf8().constData(), project.config.status_path.toUtf8().constData()) == 0);
+    };
+    // 上一次录像留下的命中
+    set(status("stopped", "a-1", "京A12345", "套牌"));
+    MainWindow window(project.config);
+    window.resize(1024, 600);
+    window.show();
+    auto *hit = window.findChild<QLabel *>("hit");
+    CHECK(hit != nullptr);
+    if (!hit) {
+        return;
+    }
+    const auto shot = [&](const QString &name) {
+        runFor(700);  // 等布局和下一次刷新
+        CHECK(window.size() == QSize(1024, 600));
+        if (!screenshots.isEmpty()) {
+            CHECK(window.grab().save(screenshots + "/" + name + ".jpg", "JPEG", 92));
+        }
+    };
+    CHECK(textOf(window, "state") == "空闲" && hit->isHidden());
+
+    // 开始录像，还没有命中
+    set(status("running", "", "", ""));
+    CHECK(waitFor([&]() { return textOf(window, "state") == "录像中"; }));
+    CHECK(hit->isHidden());
+    shot("no_hit");
+
+    set(status("running", "b-1", "京A12345", "套牌"));
+    CHECK(waitFor([&]() { return hit->isVisible(); }));
+    CHECK(hit->text() == "命中名单  京A12345  套牌  10:23:45");
+    shot("hit");
+    CHECK(hit->isVisible());  // 一直留着
+    set(status("running", "b-2", "沪B66666", ""));
+    CHECK(waitFor([&]() { return hit->text() == "命中名单  沪B66666  10:23:45"; }) && hit->isVisible());
+
+    // 原因很长、带换行或 HTML 标签：按原样显示，放不下的省略，车牌和时间仍然能看到，窗口不变大
+    set(status("running", "b-3", "京A12345", "<b>套牌</b>\\n<img src=x>"));
+    CHECK(waitFor([&]() { return hit->text().contains("<b>套牌</b> <img src=x>"); }));
+    CHECK(hit->textFormat() == Qt::PlainText);
+    shot("hit_html");
+    set(status("running", "b-4", "粤Z1234港", QByteArray("涉嫌套牌请注意安全").repeated(60)));
+    CHECK(waitFor([&]() { return hit->text().contains("粤Z1234港"); }));
+    shot("hit_long");
+    CHECK(hit->text().startsWith("命中名单  粤Z1234港  涉嫌套牌") && hit->text().endsWith("…  10:23:45"));
+    CHECK(hit->fontMetrics().horizontalAdvance(hit->text()) <= hit->contentsRect().width());
+
+    // 正在保存、停止之后都不显示，状态文件里的命中还在
+    project.after("stop", status("stopped", "b-4", "粤Z1234港", "套牌"));
+    click(window, "stop");
+    CHECK(textOf(window, "state") == "正在保存" && hit->isHidden());
+    CHECK(waitFor([&]() { return textOf(window, "state") == "空闲"; }));
+    CHECK(hit->isHidden() && readText(project.config.status_path).contains("b-4"));
+    for (const char *state : {"starting", "standby", "error"}) {
+        QByteArray json = status(state, "b-4", "粤Z1234港", "套牌");
+        json.replace("\"recording_active\":true", "\"recording_active\":false");
+        set(json);
+        runFor(150);
+        CHECK(hit->isHidden());
+    }
+}
+
 void testMockWindow(const QString &screenshots)
 {
     ControllerConfig config;
@@ -873,6 +952,7 @@ int main(int argc, char **argv)
         {"stale", testStaleStatus},
         {"shutdown", testShutdownWhileStopping},
         {"window", testWindow},
+        {"hit", [&]() { testHitNotice(screenshots); }},
         {"mock", [&]() { testMockWindow(screenshots); }},
     };
     for (const auto &test : tests) {

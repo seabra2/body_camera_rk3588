@@ -36,6 +36,8 @@ QLabel[role="state"] { padding: 8px; font-size: 22px; }
 QLabel[role="note"] { background: #0b1626; border: 1px solid #334155; border-radius: 7px; padding: 6px 8px; font-size: 13px; }
 QLabel[role="alert"] { background: #2a1620; color: #fecaca; border: 1px solid #b91c1c; border-radius: 7px;
     padding: 6px 8px; font-size: 12px; }
+QLabel[role="hit"] { background: #dc2626; color: #ffffff; border: 1px solid #fca5a5; border-radius: 7px;
+    padding: 6px 10px; font-size: 20px; font-weight: bold; }
 QLabel[tone="good"] { background: #14532d; border-color: #22c55e; }
 QLabel[tone="busy"] { background: #713f12; border-color: #facc15; }
 QLabel[tone="record"] { background: #7f1d1d; border-color: #f87171; }
@@ -224,6 +226,10 @@ QWidget *MainWindow::buildPreviewPanel()
     live_badge_ = withRole(new QLabel, "pill", "live");
     duration_ = withRole(new QLabel, "pill", "duration");
     stream_badge_ = withRole(new QLabel, "pill", "stream");
+    hit_ = withRole(new QLabel, "hit", "hit");
+    hit_->setTextFormat(Qt::PlainText);  // 原因来自用户的名单，不当作网页解析
+    hit_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);  // 文字再长也不撑大窗口
+    hit_->hide();
     preview_ = new PreviewView;
 
     auto *header = new QHBoxLayout;
@@ -233,6 +239,7 @@ QWidget *MainWindow::buildPreviewPanel()
     header->addWidget(stream_badge_);
     auto *layout = new QVBoxLayout(panel);
     layout->addLayout(header);
+    layout->addWidget(hit_);
     layout->addWidget(preview_, 1);
     return panel;
 }
@@ -468,7 +475,29 @@ void MainWindow::refreshView()
     mark_button_->setEnabled(controller_.canMark());
     mark_button_->setText(controller_.justMarked() ? QStringLiteral("已标记 ✓") : QStringLiteral("标记重点"));
     profile_button_->setEnabled(controller_.canStart());
+    refreshHit();
     refreshPreview();
+}
+
+// 命中名单的车牌一直显示到录像结束，现场的人不用一直盯着屏幕
+void MainWindow::refreshHit()
+{
+    const AppStatus &status = controller_.status();
+    // 停止后状态文件里还留着上一次的命中，所以只在录像中显示
+    const bool visible = controller_.phase() == Phase::Recording && !status.last_hit_id.isEmpty();
+    hit_->setVisible(visible);
+    if (!visible) {
+        return;
+    }
+    const QString gap = QStringLiteral("  ");
+    const QString head = QStringLiteral("命中名单") + gap + status.last_hit_plate;
+    const QString tail = gap + status.last_hit_time.section('T', 1).left(8);  // 2026-12-23T10:23:45+0800
+    // 放不下时只省略原因，车牌和时间总能看到。预览画面和提示一样宽，而提示刚显示时还没有布局
+    const QFontMetrics metrics = hit_->fontMetrics();
+    const int margin = hit_->width() - hit_->contentsRect().width();
+    const int space = preview_->width() - margin - metrics.horizontalAdvance(head + gap + tail);
+    const QString reason = metrics.elidedText(status.last_hit_reason.simplified(), Qt::ElideRight, space);
+    hit_->setText(head + (reason.isEmpty() ? QString() : gap + reason) + tail);
 }
 
 void MainWindow::refreshPreview()

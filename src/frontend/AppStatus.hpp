@@ -47,6 +47,10 @@ struct AppStatus {
     QString last_message;
     qint64 last_size_bytes = 0;
     int segment_count = 0;
+    QString last_hit_id;  // 最近一次命中名单的车牌。空表示这次录像还没有命中；停止后仍留着上一次的值
+    QString last_hit_plate;
+    QString last_hit_reason;  // 来自用户的名单，可能很长或带标签，只能按纯文本显示
+    QString last_hit_time;
 
     // 解析失败时返回 false，不修改 status
     static bool parse(const QByteArray &json, AppStatus *status, QString *error);
