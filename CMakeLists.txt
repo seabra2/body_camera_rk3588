@@ -142,6 +142,11 @@ set(AI_SOURCES
   src/nodes/PlateDecoder.cpp
   src/nodes/RknnModel.cpp
   src/nodes/YoloDecoder.cpp)
+# 识别结果的后续处理，与 NPU 无关
+add_library(plate_events STATIC
+  src/nodes/PlateVoter.cpp)
+target_link_libraries(plate_events PUBLIC node_common)
+
 add_library(ai STATIC ${AI_SOURCES})
 target_link_libraries(ai PUBLIC node_common media_base)
 if(USE_RKNN_DETECTOR)
