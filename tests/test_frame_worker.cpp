@@ -46,10 +46,100 @@ double msSince(Clock::time_point start)
 FramePtr makeFrame(FramePool &pool, std::uint64_t seq, bool last = false)
 {
     const auto frame = pool.acquire(1000);
-    std::fill(frame->storage.begin(), frame->storage.end(), static_cast<std::uint8_t>(seq));
+    std::fill_n(frame->data(), frame->capacity(), static_cast<std::uint8_t>(seq));
     frame->info.seq = seq;
     frame->is_last = last;
+    frame->endWrite();
     return frame;
+}
+
+// 记录申请、释放和同步的情况，可以让某一步失败
+struct FakeMemory final : nodes::FrameMemory {
+    struct Counts {
+        int blocks = 0;
+        int writing = 0;
+        bool closed = false;
+    };
+
+    explicit FakeMemory(Counts &counts) : counts_(counts) {}
+    ~FakeMemory() override { counts_.closed = true; }
+    FakeMemory(const FakeMemory &) = delete;
+    FakeMemory &operator=(const FakeMemory &) = delete;
+
+    Block allocate(std::size_t size) override
+    {
+        if (fail_allocate) {
+            return {};
+        }
+        ++counts_.blocks;
+        auto *data = new std::uint8_t[size]();
+        return {data, data};
+    }
+    void release(const Block &block) override
+    {
+        CHECK(!counts_.closed);
+        --counts_.blocks;
+        delete[] static_cast<std::uint8_t *>(block.handle);
+    }
+    bool beginWrite(const Block &) override
+    {
+        ++counts_.writing;
+        return !fail_begin;
+    }
+    bool endWrite(const Block &) override
+    {
+        --counts_.writing;
+        return !fail_end;
+    }
+
+    bool fail_allocate = false;
+    bool fail_begin = false;
+    bool fail_end = false;
+
+private:
+    Counts &counts_;
+};
+
+void testHardwareMemory()
+{
+    FakeMemory::Counts counts;
+    auto memory = std::make_shared<FakeMemory>(counts);
+    auto pool = std::make_unique<FramePool>();
+    pool->setMemory(memory);
+
+    FramePtr frame = makeFrame(*pool, 1);
+    CHECK(frame->info.buffer && frame->info.buffer == frame->info.data && counts.blocks == 1 && counts.writing == 0);
+
+    // 同步失败的那一帧不能让硬件直接读，画面本身仍然可用；下一帧恢复正常
+    for (bool *fail : {&memory->fail_begin, &memory->fail_end}) {
+        frame.reset();
+        *fail = true;
+        frame = makeFrame(*pool, 2);
+        CHECK(!frame->info.buffer && static_cast<const std::uint8_t *>(frame->info.data)[999] == 2);
+        *fail = false;
+        frame.reset();
+        frame = makeFrame(*pool, 3);
+        CHECK(frame->info.buffer && counts.blocks == 1);
+    }
+
+    // 画面不在这块内存里（例如预处理写到了别处），也不能直接读
+    const auto elsewhere = pool->acquire(1000);
+    std::uint8_t other = 0;
+    elsewhere->info.data = &other;
+    elsewhere->endWrite();
+    CHECK(!elsewhere->info.buffer);
+
+    // 申请不到时改用普通内存
+    memory->fail_allocate = true;
+    const FramePtr plain = makeFrame(*pool, 4);
+    CHECK(plain && !plain->info.buffer && static_cast<const std::uint8_t *>(plain->info.data)[0] == 4 && counts.blocks == 2);
+
+    // 全部画面释放之后才关闭
+    memory.reset();
+    pool.reset();
+    CHECK(!counts.closed && frame->info.buffer);
+    frame.reset();
+    CHECK(!counts.closed);
 }
 
 void testPool()
@@ -70,10 +160,12 @@ void testPool()
     shared.reset();
     CHECK(makeFrame(*pool, 4)->info.data == memory && pool->allocated() == 3);
 
-    // 重复使用时，上一帧的说明要清掉，尺寸可以改变
-    const auto resized = pool->acquire(500);
-    CHECK(resized->info.size == 500 && resized->storage.size() == 500 && resized->info.data == resized->storage.data());
-    CHECK(resized->info.seq == 0 && !resized->is_last);
+    // 重复使用时，上一帧的说明要清掉；内存不够大就换一块
+    const auto reused = pool->acquire(500);
+    CHECK(reused->info.size == 1000 && reused->info.data == reused->data() && reused->info.seq == 0 && !reused->is_last);
+    CHECK(!reused->info.buffer);
+    const auto larger = pool->acquire(5000);
+    CHECK(larger->capacity() == 5000 && larger->info.size == 5000);
 
     pool.reset();  // 池子先销毁，借出的帧仍然有效
     CHECK(static_cast<const std::uint8_t *>(second->info.data)[0] == 2);
@@ -216,6 +308,7 @@ void testFinishTimesOut()
 int main()
 {
     testPool();
+    testHardwareMemory();
     testWaitKeepsEveryFrame();
     testDropOldestNeverWaits();
     testFailureReleasesBlockedPush();

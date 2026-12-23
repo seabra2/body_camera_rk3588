@@ -232,7 +232,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_config` | 配置文件：默认值、写错时的提示、自带的配置都能读 |
 | `test_v4l2_capture` | 取帧、坏帧、丢帧统计、超时、资源释放、MJPEG 解码 |
 | `test_preprocess` | 格式转换、去行填充、缩放旋转、水印；RGA 失败时改用 CPU |
-| `test_frame_worker` | 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧、卡住时限时放弃 |
+| `test_frame_worker` | 共用画面的回收和同步；分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧、卡住时限时放弃 |
 | `test_preview` | JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止、车牌列表 |
 | `test_ai` | 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理 |
 | `test_plate` | 车牌解码、拉正和 Python 参考实现一致；没有车牌、多个、倾斜、双层、没认出字、识别失败 |
@@ -246,7 +246,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
 | `test_scripts` | 控制脚本：开始和停止、录像中途失败、断电后恢复、重新配置的条件 |
-| `test_mpp_encoder` | 行填充、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
+| `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
 
@@ -259,7 +259,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 - 突然断电会丢失最后几秒录像：没写完的一个分片，加上还没写到磁盘的数据。每秒写盘对存储卡速度和寿命的影响没有测量。
 - 录像使用分片 MP4，少数老播放器可能拖动较慢或不显示总时长。
 - 界面中的 USB 摄像头固定使用 720p30 MJPEG，不会检查摄像头是否支持；不支持时录像和预览可能启动失败。
-- 录像路径上每帧有 2 次 CPU 整帧拷贝：从摄像头读出、送进编码器；转换格式或缩放时更多。
+- 录像路径上每帧有 1 次 CPU 整帧拷贝（从摄像头读出），之后编码器直接读取这份画面。转换格式或缩放时更多；画面宽度不是 16 的倍数、使用 RGA 或申请不到共享内存时，编码前要再复制一次。直接读取没有上板验证，画面异常时设置 `RECORD_APP_DIRECT_ENCODE=0` 改回复制。
 - 麦克风和摄像头自身的延迟没有测量，可能有固定的音画偏移。声卡时钟误差只在单元测试中模拟过，长时间录像的漂移未上板测量。
 - 推流时，MediaMTX 默认按收到数据的时刻重新计时，观看端的音画误差在电脑上测到最大 116 ms；在服务器配置中设置 `useAbsoluteTimestamp: yes` 后不超过 10 ms，但推流开始约 5 秒后才有画面。
 - 推流地址中的用户名和密码会以明文出现在状态文件、日志和 ffmpeg 的命令行中。

@@ -17,6 +17,7 @@ struct MediaFrame {
     std::int64_t pts_ms = 0;   // 从第一帧开始计时
     std::int64_t time_us = 0;  // 采集时刻，CLOCK_MONOTONIC
     std::uint64_t seq = 0;
+    void *buffer = nullptr;  // 编码器能直接读取这一帧时，是它所在的 MPP 缓冲，否则为空
 };
 
 }  // namespace media

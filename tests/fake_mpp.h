@@ -15,6 +15,8 @@ typedef struct FakeMpp {
     /* 记录 */
     int contexts, groups, buffers, packets, frames, configs; /* 尚未释放的对象数 */
     int buffers_released_before_context;
+    int frame_memory_buffers; /* 其中带 CPU 缓存、给共用画面使用的缓冲 */
+    int unsynced_submits;     /* 送去编码时，CPU 写入的内容还没有同步 */
     int input_timeout, output_timeout;
     int submitted, last_eos;
     int64_t last_pts;

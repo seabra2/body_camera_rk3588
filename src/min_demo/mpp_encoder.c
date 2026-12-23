@@ -317,7 +317,18 @@ static void copy_input(const MppEncoder *encoder, const uint8_t *src)
     }
 }
 
-static int submit_frame(MppEncoder *encoder, int eos, int64_t pts_ms)
+int mpp_encoder_accepts_direct(const MppEncoder *encoder)
+{
+    return encoder && encoder->ctx && encoder->hor_stride == encoder->config.width;
+}
+
+static int can_encode_directly(const MppEncoder *encoder, const void *raw_frame, MppBuffer buffer)
+{
+    return buffer && mpp_encoder_accepts_direct(encoder) && mpp_buffer_get_ptr(buffer) == raw_frame &&
+           mpp_buffer_get_size(buffer) >= encoder->buffer_size;
+}
+
+static int submit_frame(MppEncoder *encoder, MppBuffer input, int eos, int64_t pts_ms)
 {
     MppFrame frame = NULL;
     MppPacket packet = NULL;
@@ -334,7 +345,7 @@ static int submit_frame(MppEncoder *encoder, int eos, int64_t pts_ms)
     mpp_frame_set_fmt(frame, MPP_FMT_YUV420SP);
     mpp_frame_set_pts(frame, pts_ms);
     mpp_frame_set_eos(frame, eos ? 1U : 0U);
-    mpp_frame_set_buffer(frame, encoder->frame_buffer);
+    mpp_frame_set_buffer(frame, input);
     mpp_frame_set_buf_size(frame, encoder->buffer_size);
 
     /* 指定输出写到自己的缓冲，省去编码器内部再分配 */
@@ -393,19 +404,28 @@ static int receive_packets(MppEncoder *encoder, MppEncoderPacketCallback callbac
 int mpp_encoder_encode_frame(MppEncoder *encoder,
                              const void *raw_frame,
                              size_t raw_size,
+                             void *raw_buffer,
                              int eos,
                              int64_t pts_ms,
                              MppEncoderPacketCallback callback,
                              void *opaque)
 {
+    MppBuffer input;
+
     if (!encoder || !encoder->ctx || encoder->pending_packet || !raw_frame || raw_size < encoder->frame_size ||
         !callback) {
         errno = EINVAL;
         return -1;
     }
 
-    copy_input(encoder, raw_frame);
-    if (submit_frame(encoder, eos, pts_ms) != 0) {
+    if (can_encode_directly(encoder, raw_frame, raw_buffer)) {
+        input = raw_buffer;
+        encoder->direct_frames++;
+    } else {
+        copy_input(encoder, raw_frame);
+        input = encoder->frame_buffer;
+    }
+    if (submit_frame(encoder, input, eos, pts_ms) != 0) {
         return -1;
     }
     return receive_packets(encoder, callback, opaque);

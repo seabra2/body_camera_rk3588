@@ -103,7 +103,9 @@ if(JPEG_FOUND)
 endif()
 
 if(MPP_FOUND)
-  add_library(mpp_encoder STATIC src/min_demo/mpp_encoder.c)
+  add_library(mpp_encoder STATIC
+    src/min_demo/mpp_encoder.c
+    src/min_demo/mpp_frame_memory.c)
   target_include_directories(mpp_encoder PUBLIC "${MPP_INCLUDE}")
   target_link_libraries(mpp_encoder PUBLIC v4l2_capture)
 endif()

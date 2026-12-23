@@ -29,6 +29,7 @@
 
 extern "C" {
 #include "min_demo/mpp_encoder.h"
+#include "min_demo/mpp_frame_memory.h"
 #include "min_demo/v4l2_capture.h"
 }
 
@@ -236,6 +237,12 @@ std::uint8_t frameMark(std::uint64_t index)
     return static_cast<std::uint8_t>(index % 200U + 20U);
 }
 
+// 编码器可以直接读取的画面内存
+struct FrameBuffer {
+    Bytes pixels;
+    std::atomic<bool> writing;
+};
+
 int videoFrames(const std::string &path)
 {
     return std::atoi(run("ffprobe -v error -count_packets -show_entries stream=nb_read_packets -of csv=p=0 -select_streams v " + path).c_str());
@@ -345,6 +352,27 @@ void testStartFails()
     app.requestStart("/proc/no_such_folder/a.mp4");
     CHECK(app.stop(0) == 1);
     CHECK(app.field("state") == "error" && app.field("last_record_result") == "failed");
+}
+
+// 日志里 encoder_summary 的 direct_frames
+int directFrames(const App &app)
+{
+    const std::string log = readText(app.file("log"));
+    const std::size_t pos = log.find(" direct_frames=");
+    return pos == std::string::npos ? -1 : std::atoi(log.c_str() + pos + 15U);
+}
+
+// 画面不复制就直接编码；可以关掉，方便对比
+void testDirectEncode()
+{
+    const App direct("direct", 45, 0);
+    ::setenv("RECORD_APP_DIRECT_ENCODE", "0", 1);
+    const App copied("copied", 45, 0);
+    CHECK(direct.stop(0) == 0 && copied.stop(0) == 0);
+    CHECK(directFrames(direct) > 0 && directFrames(copied) == 0);
+    for (const App *app : {&direct, &copied}) {
+        CHECK(videoFrames(app->segment()) == 45 && decodeErrors(app->segment()).empty());
+    }
 }
 
 // NPU 永远不返回：录像完整，程序仍能自己退出，否则摄像头一直被占用，下一次录像开始不了
@@ -536,6 +564,51 @@ const char *mpp_encoder_codec_name(MppEncoderCodec)
 int mpp_encoder_open(MppEncoder *encoder, const MppEncoderConfig *config)
 {
     encoder->config = *config;
+    encoder->buffer_size = 320U * 256U * 3U / 2U;
+    encoder->direct_frames = 0;
+    return 0;
+}
+
+int mpp_encoder_accepts_direct(const MppEncoder *)
+{
+    return 1;
+}
+
+void *mpp_frame_memory_open(void)
+{
+    static int memory;
+    return &memory;
+}
+
+void mpp_frame_memory_close(void *) {}
+
+void *mpp_frame_memory_alloc(void *, size_t size, void **data)
+{
+    // 第 1 块申请失败：这一帧要改为复制，不影响录像
+    static int count = 0;
+    if (count++ == 0) {
+        *data = nullptr;
+        return nullptr;
+    }
+    auto *buffer = new FrameBuffer{Bytes(size), false};
+    *data = buffer->pixels.data();
+    return buffer;
+}
+
+void mpp_frame_memory_free(void *buffer)
+{
+    delete static_cast<FrameBuffer *>(buffer);
+}
+
+int mpp_frame_memory_begin_write(void *buffer)
+{
+    static_cast<FrameBuffer *>(buffer)->writing = true;
+    return 0;
+}
+
+int mpp_frame_memory_end_write(void *buffer)
+{
+    static_cast<FrameBuffer *>(buffer)->writing = false;
     return 0;
 }
 
@@ -544,13 +617,19 @@ int mpp_encoder_write_headers(MppEncoder *, MppEncoderPacketCallback, void *)
     return 0;  // 每个关键帧都自带参数头
 }
 
-int mpp_encoder_encode_frame(MppEncoder *, const void *raw, size_t size, int eos, int64_t, MppEncoderPacketCallback callback, void *opaque)
+int mpp_encoder_encode_frame(MppEncoder *encoder, const void *raw, size_t size, void *raw_buffer, int eos, int64_t, MppEncoderPacketCallback callback, void *opaque)
 {
     static std::size_t index = 0;
     // 送来的必须是第 index 帧，而且编码期间没有被后面的画面覆盖
     const auto *pixels = static_cast<const std::uint8_t *>(raw);
     const std::uint8_t mark = frameMark(index);
     CHECK(size == static_cast<std::size_t>(kWidth) * kHeight * 3U / 2U);
+    if (raw_buffer) {
+        const auto *buffer = static_cast<const FrameBuffer *>(raw_buffer);
+        CHECK(buffer->pixels.data() == raw && buffer->pixels.size() >= encoder->buffer_size);
+        CHECK(!buffer->writing);  // 写完并且同步过
+        ++encoder->direct_frames;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(3));
     CHECK(std::all_of(pixels, pixels + size, [mark](std::uint8_t pixel) { return pixel == mark; }));
     const Bytes &data = g_frames[index++ % g_frames.size()];
@@ -580,7 +659,7 @@ int main()
     }
 
     std::fflush(stdout);
-    for (const auto test : {testNormalRecording, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs,
+    for (const auto test : {testNormalRecording, testDirectEncode, testSlowSave, testPreroll, testPrerollTooShort, testStandbyStopped, testStartFails, testNpuHangs,
                             testPlates, testPlateReaderFails, testPassingCar, testPassingCarAfterPreroll}) {
         const pid_t pid = ::fork();
         if (pid == 0) {

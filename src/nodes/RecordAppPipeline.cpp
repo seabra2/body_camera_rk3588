@@ -214,6 +214,7 @@ private:
     const std::string active_path_ = envString("RECORD_APP_ACTIVE_FILE");  // 待机时，这个文件出现就开始录像，内容是录像路径
     bool standby_ = live_mux_ && prerollSeconds() > 0U;
 
+    FramePool pool_;  // 放在编码器前面：编码器先关闭，硬件不再读取画面后才释放内存
     VideoSourceNode source_;
     VideoPreprocessNode preprocess_;
     VideoEncoderNode encoder_;
@@ -226,7 +227,6 @@ private:
     std::uint32_t ai_failures_ = 0;  // 连续失败次数
     RecordOutput output_;
     StorageCleaner cleaner_;
-    FramePool pool_;
     StageProfiler profiler_;
     CaptureStats capture_stats_;
     RuntimeStatus status_;
@@ -315,6 +315,13 @@ bool RecordApp::openEncoder()
     if (!encoder_.open(config_, format_)) {
         return false;
     }
+    // RGA 往这种内存里写还没有在板子上验证过，用到 RGA 时仍然复制
+    std::shared_ptr<FrameMemory> memory;
+    if (envUint("RECORD_APP_DIRECT_ENCODE", 1U) != 0U && std::strcmp(preprocess_.scaler(), "rga") != 0) {
+        memory = encoder_.frameMemory();
+    }
+    std::printf("record_app: encoder input=%s\n", memory ? "direct" : "copy");
+    pool_.setMemory(std::move(memory));
     updateStatus("starting", "encoder_ready", "编码器已就绪");
     return true;
 }
@@ -505,7 +512,7 @@ bool RecordApp::captureFrames()
             std::perror("FramePool::acquire");
             return false;
         }
-        if (!source_.read(raw, preprocess_.inPlace() ? frame->storage.data() : nullptr)) {
+        if (!source_.read(raw, preprocess_.inPlace() ? frame->data() : nullptr)) {
             if (g_stop_requested) {
                 return true;
             }
@@ -516,12 +523,15 @@ bool RecordApp::captureFrames()
         profiler_.recordStage("read", read_ms, preprocess_ms);
         capture_stats_.record(preprocess_ms);
 
-        if (!preprocess_.process(raw, frame->info, frame->storage.data())) {
+        if (!preprocess_.process(raw, frame->info, frame->data())) {
             std::perror("VideoPreprocessNode::process");
             return false;
         }
+        const std::int64_t sync_ms = StageProfiler::nowMs();
+        profiler_.recordStage("preprocess", preprocess_ms, sync_ms);
+        frame->endWrite();
         const std::int64_t fanout_ms = StageProfiler::nowMs();
-        profiler_.recordStage("preprocess", preprocess_ms, fanout_ms);
+        profiler_.recordStage("sync", sync_ms, fanout_ms);
 
         frame->is_last = i + 1U == limit;
         if (!preview_only_ && !record_branch_.push(frame)) {
@@ -574,11 +584,12 @@ bool RecordApp::finish(bool ok)
         status_.encoder_callback_over_20ms = encoder.callback_over_20ms;
         status_.encoder_callback_over_100ms = encoder.callback_over_100ms;
         status_.encoder_callback_over_500ms = encoder.callback_over_500ms;
-        std::printf("record_app: encoder_summary input_frames=%llu output_frames=%llu callback_max_ms=%.2f callback_over_20ms=%llu callback_over_100ms=%llu callback_over_500ms=%llu\n",
+        std::printf("record_app: encoder_summary input_frames=%llu output_frames=%llu callback_max_ms=%.2f callback_over_20ms=%llu callback_over_100ms=%llu callback_over_500ms=%llu direct_frames=%llu\n",
                     static_cast<unsigned long long>(capture_stats_.frames), static_cast<unsigned long long>(encoder.frames),
                     encoder.callback_max_ms, static_cast<unsigned long long>(encoder.callback_over_20ms),
                     static_cast<unsigned long long>(encoder.callback_over_100ms),
-                    static_cast<unsigned long long>(encoder.callback_over_500ms));
+                    static_cast<unsigned long long>(encoder.callback_over_500ms),
+                    static_cast<unsigned long long>(encoder.direct_frames));
 
         // recordPath 为空说明还没走到打开输出这一步
         if (!output_.finish() && !output_.recordPath().empty()) {

@@ -13,9 +13,16 @@
 
 FakeMpp fake_mpp;
 
+typedef struct Group {
+    int cachable;
+} Group;
+
 typedef struct Buffer {
     size_t size;
     uint8_t *data;
+    int refs;
+    int cachable;
+    int writing; /* 已经 sync_begin，还没有 sync_end */
 } Buffer;
 
 typedef struct Packet {
@@ -79,6 +86,7 @@ static MPP_RET fake_put_frame(MppCtx ctx, MppFrame handle)
     fake_mpp.submitted++;
     fake_mpp.last_eos = (int)frame->eos;
     fake_mpp.input = frame->buffer->data;
+    fake_mpp.unsynced_submits += frame->buffer->writing;
     waiting = frame->output;
     waiting->eos = (int)frame->eos;
     parts_sent = 0;
@@ -201,7 +209,8 @@ MPP_RET mpp_buffer_group_get(MppBufferGroup *group, MppBufferType type, MppBuffe
 {
     static int attempts;
 
-    (void)type;
+    Group *created;
+
     (void)mode;
     (void)tag;
     (void)caller;
@@ -210,7 +219,9 @@ MPP_RET mpp_buffer_group_get(MppBufferGroup *group, MppBufferType type, MppBuffe
     }
     attempts = 0;
     fake_mpp.groups++;
-    *group = malloc(1);
+    created = calloc(1, sizeof(*created));
+    created->cachable = ((unsigned)type & MPP_BUFFER_FLAGS_CACHABLE) != 0U;
+    *group = created;
     return MPP_OK;
 }
 
@@ -223,16 +234,19 @@ MPP_RET mpp_buffer_group_put(MppBufferGroup group)
 
 MPP_RET mpp_buffer_get_with_tag(MppBufferGroup group, MppBuffer *handle, size_t size, const char *tag, const char *caller)
 {
+    const int cachable = ((Group *)group)->cachable;
     Buffer *buffer;
 
-    (void)group;
     (void)tag;
     (void)caller;
-    if (result(fake_mpp.buffers == 0 ? "frame_buffer" : "packet_buffer") != MPP_OK) {
+    if (result(cachable ? "memory_buffer" : fake_mpp.buffers == 0 ? "frame_buffer" : "packet_buffer") != MPP_OK) {
         return MPP_NOK;
     }
     buffer = calloc(1, sizeof(*buffer));
     buffer->size = size;
+    buffer->refs = 1;
+    buffer->cachable = cachable;
+    fake_mpp.frame_memory_buffers += cachable;
     buffer->data = malloc(size);
     memset(buffer->data, 0xEE, size);
     fake_mpp.buffers++;
@@ -246,8 +260,13 @@ MPP_RET mpp_buffer_put_with_caller(MppBuffer handle, const char *caller)
     Buffer *buffer = handle;
 
     (void)caller;
+    if (--buffer->refs > 0) {
+        return MPP_OK;
+    }
     fake_mpp.buffers--;
-    fake_mpp.buffers_released_before_context += fake_mpp.contexts > 0;
+    fake_mpp.frame_memory_buffers -= buffer->cachable;
+    /* 共用画面随时可以释放，编码器自己的缓冲要等编码器销毁之后 */
+    fake_mpp.buffers_released_before_context += fake_mpp.contexts > 0 && !buffer->cachable;
     free(buffer->data);
     free(buffer);
     return MPP_OK;
@@ -257,6 +276,31 @@ void *mpp_buffer_get_ptr_with_caller(MppBuffer buffer, const char *caller)
 {
     (void)caller;
     return ((Buffer *)buffer)->data;
+}
+
+size_t mpp_buffer_get_size_with_caller(MppBuffer buffer, const char *caller)
+{
+    (void)caller;
+    return ((Buffer *)buffer)->size;
+}
+
+MPP_RET mpp_buffer_sync_begin_f(MppBuffer buffer, RK_S32 ro, const char *caller)
+{
+    (void)ro;
+    (void)caller;
+    ((Buffer *)buffer)->writing = 1;
+    return result("sync_begin");
+}
+
+MPP_RET mpp_buffer_sync_end_f(MppBuffer buffer, RK_S32 ro, const char *caller)
+{
+    (void)ro;
+    (void)caller;
+    if (!((Buffer *)buffer)->writing || result("sync_end") != MPP_OK) {
+        return MPP_NOK;
+    }
+    ((Buffer *)buffer)->writing = 0;
+    return MPP_OK;
 }
 
 /* ---------- 包 ---------- */
@@ -305,6 +349,9 @@ MPP_RET mpp_frame_init(MppFrame *frame)
 
 MPP_RET mpp_frame_deinit(MppFrame *frame)
 {
+    if (((Frame *)*frame)->buffer) {
+        mpp_buffer_put_with_caller(((Frame *)*frame)->buffer, __func__);
+    }
     fake_mpp.frames--;
     free(*frame);
     *frame = NULL;
@@ -318,7 +365,12 @@ void mpp_frame_set_ver_stride(MppFrame frame, RK_U32 value) { (void)frame; fake_
 void mpp_frame_set_fmt(MppFrame frame, MppFrameFormat fmt) { (void)frame; (void)fmt; }
 void mpp_frame_set_pts(MppFrame frame, RK_S64 pts) { (void)frame; fake_mpp.last_pts = pts; }
 void mpp_frame_set_eos(MppFrame frame, RK_U32 eos) { ((Frame *)frame)->eos = eos; }
-void mpp_frame_set_buffer(MppFrame frame, MppBuffer buffer) { ((Frame *)frame)->buffer = buffer; }
+/* 和真实的库一样，帧会增加缓冲的引用 */
+void mpp_frame_set_buffer(MppFrame frame, MppBuffer buffer)
+{
+    ((Buffer *)buffer)->refs++;
+    ((Frame *)frame)->buffer = buffer;
+}
 void mpp_frame_set_buf_size(MppFrame frame, size_t size) { (void)frame; (void)size; }
 MppMeta mpp_frame_get_meta(MppFrame frame) { return frame; }
 

@@ -2,11 +2,42 @@
 
 #include "media/AnnexB.hpp"
 
+extern "C" {
+#include "min_demo/mpp_frame_memory.h"
+}
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 
 namespace nodes {
+
+namespace {
+
+class MppFrameMemory final : public FrameMemory {
+public:
+    MppFrameMemory(void *memory, std::size_t min_size) : memory_(memory), min_size_(min_size) {}
+    ~MppFrameMemory() override { mpp_frame_memory_close(memory_); }
+
+    MppFrameMemory(const MppFrameMemory &) = delete;
+    MppFrameMemory &operator=(const MppFrameMemory &) = delete;
+
+    Block allocate(std::size_t size) override
+    {
+        Block block;
+        block.handle = mpp_frame_memory_alloc(memory_, std::max(size, min_size_), &block.data);
+        return block;
+    }
+    void release(const Block &block) override { mpp_frame_memory_free(block.handle); }
+    bool beginWrite(const Block &block) override { return mpp_frame_memory_begin_write(block.handle) == 0; }
+    bool endWrite(const Block &block) override { return mpp_frame_memory_end_write(block.handle) == 0; }
+
+private:
+    void *memory_;
+    std::size_t min_size_;  // 编码器要求的缓冲大小，比画面略大
+};
+
+}  // namespace
 
 VideoEncoderNode::VideoEncoderNode() = default;
 
@@ -40,6 +71,12 @@ bool VideoEncoderNode::open(const DemoPipelineConfig &config, const media::Media
     return true;
 }
 
+std::shared_ptr<FrameMemory> VideoEncoderNode::frameMemory() const
+{
+    void *memory = opened_ && mpp_encoder_accepts_direct(&encoder_) ? mpp_frame_memory_open() : nullptr;
+    return memory ? std::make_shared<MppFrameMemory>(memory, encoder_.buffer_size) : nullptr;
+}
+
 bool VideoEncoderNode::writeHeaders(const PacketCallback &callback)
 {
     if (!opened_) {
@@ -71,6 +108,7 @@ bool VideoEncoderNode::encode(const media::MediaFrame &frame, bool eos, const Pa
     const int rc = mpp_encoder_encode_frame(&encoder_,
                                             frame.data,
                                             frame.size,
+                                            frame.buffer,
                                             eos ? 1 : 0,
                                             frame.pts_ms,
                                             &VideoEncoderNode::packetThunk,
@@ -80,6 +118,7 @@ bool VideoEncoderNode::encode(const media::MediaFrame &frame, bool eos, const Pa
         return false;
     }
     ++stats_.frames;
+    stats_.direct_frames = encoder_.direct_frames;
     return true;
 }
 

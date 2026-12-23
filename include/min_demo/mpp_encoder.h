@@ -35,7 +35,8 @@ typedef struct MppEncoder {
     uint32_t hor_stride;  /* 硬件要求的行宽，不小于 width */
     uint32_t ver_stride;
     size_t frame_size;  /* 输入帧大小，没有行填充 */
-    size_t buffer_size;
+    size_t buffer_size;     /* 硬件要求的输入缓冲大小，不小于 frame_size */
+    uint64_t direct_frames; /* 没有复制、直接编码的帧数 */
 } MppEncoder;
 
 /* data 只在回调期间有效。返回非 0 会中止编码。 */
@@ -47,10 +48,17 @@ const char *mpp_encoder_codec_name(MppEncoderCodec codec);
 int mpp_encoder_open(MppEncoder *encoder, const MppEncoderConfig *config);
 /* 取编码参数头（SPS/PPS），在第一帧之前调用 */
 int mpp_encoder_write_headers(MppEncoder *encoder, MppEncoderPacketCallback callback, void *opaque);
-/* raw_frame 是没有行填充的 NV12。硬件长时间没有响应时 errno 为 ETIMEDOUT。 */
+/* 行宽已经对齐，画面可以不复制就直接编码 */
+int mpp_encoder_accepts_direct(const MppEncoder *encoder);
+/*
+ * raw_frame 是没有行填充的 NV12。硬件长时间没有响应时 errno 为 ETIMEDOUT。
+ * raw_buffer 是 raw_frame 所在的 MPP 缓冲（mpp_frame_memory_alloc 的返回值），满足硬件要求时直接编码；
+ * 不满足或为 NULL 时先复制。
+ */
 int mpp_encoder_encode_frame(MppEncoder *encoder,
                              const void *raw_frame,
                              size_t raw_size,
+                             void *raw_buffer,
                              int eos,
                              int64_t pts_ms,
                              MppEncoderPacketCallback callback,
