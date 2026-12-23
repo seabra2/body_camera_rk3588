@@ -52,7 +52,7 @@ int main(int argc, char **argv)
     parser.addOptions({{"mock", QStringLiteral("只展示示例状态，不执行录像脚本")},
                        {"fullscreen", QStringLiteral("全屏显示")},
                        {"windowed", QStringLiteral("窗口显示（默认）")},
-                       {"profile", QStringLiteral("屏幕配置文件，决定窗口大小"), "path"},
+                       {"profile", QStringLiteral("屏幕配置文件（JSON，含 width 和 height），决定窗口大小，默认 1024×600"), "path"},
                        {"status", QStringLiteral("录像状态文件"), "path"}});
     parser.process(app);
 
@@ -67,7 +67,7 @@ int main(int argc, char **argv)
                                : envOr("RECORD_APP_STATUS_PATH", "media/test_output/record_app_status.json"));
     const QString profile = parser.isSet("profile")
                                 ? parser.value("profile")
-                                : envOr("RECORD_APP_DISPLAY_PROFILE", "configs/display_profiles/opi5pro_7inch_dsi_1024x600.json");
+                                : envOr("RECORD_APP_DISPLAY_PROFILE", QString());
 
     frontend::MainWindow window(config);
     window.resize(windowSize(root.absoluteFilePath(profile)));
