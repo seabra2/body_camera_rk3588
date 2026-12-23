@@ -396,7 +396,8 @@ public:
     {
         std::remove(log_.c_str());
         CHECK(process_.start({std::getenv("MEDIAMTX"), config_}));
-        CHECK(waitUntil([this] { return readText(log_).find("started with listeners") != std::string::npos; }));
+        // 几个测试同时第一次启动它时，从磁盘读入程序可能要好几秒
+        CHECK(waitUntil([this] { return readText(log_).find("started with listeners") != std::string::npos; }, 20000));
     }
     void signal(int number) { process_.sendSignal(number); }
     void kill()
