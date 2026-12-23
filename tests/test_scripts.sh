@@ -124,7 +124,7 @@ if mode == "early":
 frames = [line for line in open(sys.argv[2]) if line.startswith("FRAME_COUNT=")][-1].strip()
 endless = frames == "FRAME_COUNT=0" or "RECORD_APP_PREVIEW_ONLY" in os.environ
 deadline = time.time() + (60 if endless else 0.3)
-if mode in ("crash", "late_crash", "broken"):
+if mode in ("crash", "late_crash") or (mode == "broken" and not endless):  # 录到停止为止时，等测试来停止，不能自己先退出
     deadline = time.time() + 1.5
 while not stop and time.time() < deadline:
     time.sleep(0.02)
@@ -649,7 +649,7 @@ test_preview() {
   check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1920 ]]'
   check '[[ "$(grep ^PREVIEW_PORT= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_PORT=8081 ]]'
   check '"$preview" start | grep -q "already running pid=$pid"'
-  check '"$preview" stop && ! kill -0 "$pid" 2>/dev/null && "$preview" stop'
+  check '"$preview" stop && wait_until "! kill -0 $pid 2>/dev/null" && "$preview" stop'  # 结束后要等系统回收才会消失
   check '"$preview" status | grep -q stopped'
 
   echo '{"id": "x", "video_width": 1280, "video_height": 720, "preview_width": 320, "preview_height": "bad"}' \
