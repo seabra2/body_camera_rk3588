@@ -444,6 +444,17 @@ test_preview() {
   check '[[ "$(grep ^PREVIEW_WIDTH= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_WIDTH=320 ]]'
   check '[[ "$(grep ^PREVIEW_HEIGHT= "$ROOT/used.conf" | tail -n 1)" == PREVIEW_HEIGHT=360 ]]'
   check 'grep -q "^PREVIEW_PORT=9000$" "$ROOT/used.conf"'
+  check '[[ "$(grep ^DEVICE= "$ROOT/used.conf" | tail -n 1)" == "DEVICE=$ROOT/camera" ]]'
+
+  # 界面中选择了 USB 摄像头
+  echo '{"id": "usb720p30", "mode": "usb", "device": "/dev/v4l/by-id/usb-cam-video-index0", "pixfmt": "MJPEG", "video_width": 1280}' \
+    >"$ROOT/runtime/selected_record_profile.json"
+  check '"$preview" start >/dev/null && wait_until "grep -q MJPEG \"$ROOT/used.conf\"" && "$preview" stop >/dev/null'
+  check '[[ "$(grep ^DEVICE= "$ROOT/used.conf" | tail -n 1)" == DEVICE=/dev/v4l/by-id/usb-cam-video-index0 ]]'
+  check '[[ "$(grep ^PIXEL_FORMAT= "$ROOT/used.conf" | tail -n 1)" == PIXEL_FORMAT=MJPEG ]]'
+  echo '{"id": "x", "device": "/dev/a\nWIDTH=1", "pixfmt": "bad"}' >"$ROOT/runtime/selected_record_profile.json"
+  check '"$preview" start >/dev/null && wait_until "! grep -q MJPEG \"$ROOT/used.conf\"" && "$preview" stop >/dev/null'
+  check '! grep -qE "^WIDTH=1$|=bad$|^DEVICE=/dev/a" "$ROOT/used.conf"'
   rm "$ROOT/build/record_app"
   check '! "$preview" start 2>/dev/null'
 }

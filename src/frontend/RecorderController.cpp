@@ -166,6 +166,11 @@ void RecorderController::refresh()
     }
 }
 
+void RecorderController::findCameras()
+{
+    profiles_.setUsbCameras(findUsbCameras(config_.usb_links_dir, config_.video_names_dir));
+}
+
 bool RecorderController::applySettings(int profile, int preroll_seconds)
 {
     if (!canStart()) {
@@ -223,7 +228,13 @@ ScriptCommand RecorderController::recordCommand(const QString &command, const QS
     ScriptCommand script;
     script.script = resolvePath("scripts/record_app_control.sh");
     script.arguments = QStringList{command};
-    script.environment = environment + QStringList{"RECORD_APP_ROOT=" + config_.root, "RECORD_APP_STATUS_PATH=" + config_.status_path};
+    const RecordProfile &profile = profiles_.selected();
+    if (command == "start" || command == "standby") {
+        script.arguments << profile.mode();
+    } else if (!profile.device().isEmpty()) {
+        script.environment << "RECORD_APP_CAPTURE_DEVICE=" + profile.device();  // 脚本据此更新摄像头是否正常
+    }
+    script.environment += environment + QStringList{"RECORD_APP_ROOT=" + config_.root, "RECORD_APP_STATUS_PATH=" + config_.status_path};
     script.timeout_ms = timeout_ms;
     return script;
 }

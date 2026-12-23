@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 空闲预览：不录像，只让 record_app 提供 HTTP 预览。Qt 界面在没有录像时使用。
-# 分辨率取自界面中选择的录像配置。
+# 摄像头和分辨率取自界面中选择的录像配置。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,7 +25,7 @@ is_running() {
   [[ "$pid" =~ ^[0-9]+$ ]] && [[ "$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline")" == *preview_only* ]]
 }
 
-# 打印录像配置中的分辨率和帧率。没有选择过时使用默认配置。
+# 打印录像配置中的摄像头、像素格式、分辨率和帧率。没有选择过时使用默认配置。
 profile_config() {
   python3 - "$RUNTIME_DIR/selected_record_profile.json" "$ROOT_DIR/configs/record_profiles/record_profiles.json" <<'PY'
 import json
@@ -49,6 +49,11 @@ for key in ("video_width", "video_height", "video_fps", "preview_width", "previe
     value = profile.get(key)
     if isinstance(value, int) and value > 0:
         print(f"{key.replace('video_', '').upper()}={value}")
+if profile.get("pixfmt") in ("NV12", "YUYV", "MJPEG"):
+    print("PIXEL_FORMAT=" + profile["pixfmt"])
+device = profile.get("device")
+if isinstance(device, str) and device.startswith("/dev/") and device.isprintable():
+    print("DEVICE=" + device)
 PY
 }
 

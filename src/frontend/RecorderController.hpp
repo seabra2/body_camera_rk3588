@@ -15,6 +15,8 @@ namespace frontend {
 struct ControllerConfig {
     QString root;         // 项目根目录，脚本、配置和录像都在下面
     QString status_path;  // 录像程序写的状态文件
+    QString usb_links_dir = "/dev/v4l/by-id";
+    QString video_names_dir = "/sys/class/video4linux";
     bool mock = false;    // 只展示 tests/fixtures 里的状态，不执行脚本
     int poll_ms = 500;
     int preview_retry_ms = 5000;
@@ -36,6 +38,7 @@ public:
     void stop();
     void mark();  // 把正在录的分段和前一段标记为重点，循环覆盖时不删除
     void refresh();
+    void findCameras();  // 重新查找 USB 摄像头，更新配置列表
     // 保存选择的录像配置和预录秒数（0 表示不预录），并重新启动空闲预览或待机
     bool applySettings(int profile, int preroll_seconds);
     void idlePreviewLost();  // 空闲预览连不上，可能进程已经退出

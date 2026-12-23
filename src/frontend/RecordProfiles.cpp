@@ -62,12 +62,40 @@ QStringList RecordProfile::environment() const
     };
     QStringList result{QStringLiteral("RECORD_APP_RECORD_PROFILE=") + id,
                        QStringLiteral("RECORD_APP_VIDEO_PIXFMT=") + json.value("pixfmt").toString("NV12")};
+    if (!device().isEmpty()) {
+        result << QStringLiteral("RECORD_APP_CAPTURE_DEVICE=") + device();
+    }
     for (const auto &item : kNumbers) {
         if (value(item.key) > 0) {  // 没有配置的项由脚本使用自己的默认值
             result << QStringLiteral("%1=%2").arg(QLatin1String(item.variable)).arg(value(item.key));
         }
     }
     return result;
+}
+
+QVector<RecordProfile> findUsbCameras(const QString &links_dir, const QString &names_dir)
+{
+    QVector<RecordProfile> cameras;
+    // 一个摄像头可能有多个节点，index0 是采集画面的那个
+    const QFileInfoList links = QDir(links_dir).entryInfoList({"usb-*-video-index0"}, QDir::Files | QDir::System, QDir::Name);
+    for (const QFileInfo &link : links) {
+        const QString node = QFileInfo(link.canonicalFilePath()).fileName();  // 例如 video21
+        QFile file(names_dir + "/" + node + "/name");
+        QString camera = file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).trimmed() : QString();
+        if (camera.isEmpty()) {
+            camera = link.fileName().section('-', 1, -3);
+        }
+        RecordProfile profile;
+        profile.json = builtinProfile("usb720p30", QStringLiteral("USB 摄像头 720P 30帧：%1").arg(camera), 1280, 720);
+        profile.json["mode"] = "usb";
+        profile.json["device"] = link.absoluteFilePath();
+        profile.json["pixfmt"] = "MJPEG";
+        profile.json["video_bitrate_kbps"] = 4000;  // 与 config/usb_camera_720p.conf 相同
+        profile.id = profile.json.value("id").toString();
+        profile.name = profile.json.value("name").toString();
+        cameras.append(profile);
+    }
+    return cameras;
 }
 
 void RecordProfiles::load(const QString &profiles_path, const QString &selected_path)
@@ -95,9 +123,31 @@ void RecordProfiles::load(const QString &profiles_path, const QString &selected_
         append(builtinProfile("720p30", QStringLiteral("流畅 720P 30帧"), 1280, 720));
     }
 
-    selected_ = indexOf(readJsonFile(selected_path).value("id").toString());
+    const QJsonObject saved = readJsonFile(selected_path);
+    if (saved.value("mode").toString() == "usb" && !saved.value("device").toString().isEmpty()) {
+        append(saved);  // USB 摄像头不在配置文件里，从上次的选择恢复
+    }
+    selected_ = indexOf(saved.value("id").toString(), saved.value("device").toString());
     if (selected_ < 0) {
         selected_ = qMax(0, indexOf(root.value("default_profile").toString("1080p30")));
+    }
+}
+
+void RecordProfiles::setUsbCameras(const QVector<RecordProfile> &cameras)
+{
+    const RecordProfile current = selected();
+    QVector<RecordProfile> updated;
+    for (const RecordProfile &profile : profiles_) {
+        if (!profile.isUsb()) {
+            updated.append(profile);
+        }
+    }
+    updated += cameras;
+    profiles_ = updated;
+    selected_ = indexOf(current.id, current.device());
+    if (selected_ < 0) {
+        profiles_.append(current);
+        selected_ = profiles_.size() - 1;
     }
 }
 
@@ -110,10 +160,10 @@ bool RecordProfiles::select(int index)
     return true;
 }
 
-int RecordProfiles::indexOf(const QString &id) const
+int RecordProfiles::indexOf(const QString &id, const QString &device) const
 {
     for (int i = 0; i < profiles_.size(); ++i) {
-        if (profiles_.at(i).id == id) {
+        if (profiles_.at(i).id == id && profiles_.at(i).device() == device) {
             return i;
         }
     }

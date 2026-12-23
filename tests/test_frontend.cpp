@@ -159,6 +159,56 @@ void testProfiles()
     CHECK(!again.select(0) && again.selected().id == "b");
 }
 
+// 假的 /dev/v4l/by-id 和 /sys/class/video4linux
+void addUsbCamera(const QTemporaryDir &dir, const QString &link, const QString &node, const QByteArray &name)
+{
+    write(dir.filePath("dev/" + node), "");
+    if (!name.isEmpty()) {
+        write(dir.filePath("sys/" + node + "/name"), name);
+    }
+    QDir().mkpath(dir.filePath("by-id"));
+    QFile::remove(dir.filePath("by-id/" + link));
+    CHECK(QFile::link(dir.filePath("dev/" + node), dir.filePath("by-id/" + link)));
+}
+
+void testUsbCameras()
+{
+    QTemporaryDir dir;
+    const QString links = dir.filePath("by-id");
+    const QString names = dir.filePath("sys");
+    const QString selected = dir.filePath("selected.json");
+    CHECK(findUsbCameras(links, names).isEmpty());  // 没有插过 USB 摄像头时目录不存在
+
+    addUsbCamera(dir, "usb-Vendor_CamA_01-video-index0", "video21", "Camera A\n");
+    addUsbCamera(dir, "usb-Vendor_CamA_01-video-index1", "video22", "Camera A\n");  // 元数据节点，不能采集
+    addUsbCamera(dir, "usb-Vendor_CamB_02-video-index0", "video23", "");
+    const QVector<RecordProfile> cameras = findUsbCameras(links, names);
+    CHECK(cameras.size() == 2 && cameras.value(0).name.endsWith("Camera A") && cameras.value(1).name.endsWith("Vendor_CamB_02"));
+    const QStringList env = cameras.value(0).environment();
+    CHECK(cameras.value(0).mode() == "usb" && cameras.value(0).videoText() == "1280x720@30");
+    CHECK(env.contains("RECORD_APP_CAPTURE_DEVICE=" + links + "/usb-Vendor_CamA_01-video-index0"));
+    CHECK(env.contains("RECORD_APP_VIDEO_PIXFMT=MJPEG") && env.contains("RECORD_APP_VIDEO_BITRATE_KBPS=4000"));
+
+    RecordProfiles profiles;
+    profiles.load(dir.filePath("none.json"), selected);
+    CHECK(profiles.selected().mode() == "base" && profiles.selected().environment().filter("CAPTURE_DEVICE").isEmpty());
+    profiles.setUsbCameras(cameras);
+    CHECK(profiles.all().size() == 4 && profiles.selected().id == "1080p30");
+    CHECK(profiles.select(3));
+
+    // 重新启动界面后仍然是同一个摄像头；拔掉后保留在列表中，插回来不重复
+    RecordProfiles again;
+    again.load(dir.filePath("none.json"), selected);
+    CHECK(again.all().size() == 3 && again.selected().device().contains("CamB"));
+    again.setUsbCameras({cameras.value(0)});
+    CHECK(again.all().size() == 4 && again.selected().device().contains("CamB"));
+    again.setUsbCameras(cameras);
+    CHECK(again.all().size() == 4 && again.selected().device().contains("CamB"));
+    CHECK(again.select(0));
+    again.setUsbCameras({});
+    CHECK(again.all().size() == 2 && again.selected().id == "1080p30");
+}
+
 void testAiSummary()
 {
     QTemporaryDir dir;
@@ -355,7 +405,7 @@ public:
     {
         const QByteArray log = "#!/bin/bash\nR=\"$RECORD_APP_ROOT\"\n";
         write(path("scripts/record_app_control.sh"),
-              log + "echo \"record $1\" >> \"$R/calls\"\nenv | grep ^RECORD_APP_ | sort > \"$R/$1_env\"\n"
+              log + "echo \"record $1\" >> \"$R/calls\"\necho \"$*\" > \"$R/$1_args\"\nenv | grep ^RECORD_APP_ | sort > \"$R/$1_env\"\n"
                     "sleep 0.4\n[ -f \"$R/fail_$1\" ] && { echo \"原因 $1\"; exit 1; }\n"
                     "[ -f \"$R/after_$1\" ] && cp \"$R/after_$1\" \"$RECORD_APP_STATUS_PATH\"\necho \"record $1 done\" >> \"$R/calls\"\n",
               true);
@@ -369,6 +419,8 @@ public:
             "preview_url":"http://0.0.0.0:18080/stream.mjpg","record_profile":"1080p30"})");
         config.root = dir_.path();
         config.status_path = path("status.json");
+        config.usb_links_dir = path("by-id");
+        config.video_names_dir = path("sys");
         config.poll_ms = 50;
         config.preview_retry_ms = 300;
         config.stale_ms = 60000;
@@ -381,6 +433,7 @@ public:
         lines.removeAll(QString());
         return lines;
     }
+    const QTemporaryDir &dir() const { return dir_; }
     void clearCalls() const { QFile::remove(path("calls")); }
 
     ControllerConfig config;
@@ -537,6 +590,28 @@ void testSettingsWhilePreviewStarts()
     CHECK(waitFor([&]() { return !controller.previewUrl().isEmpty(); }));
 }
 
+// 选择 USB 摄像头后，待机、录像和刷新状态都使用它
+void testUsbFlow()
+{
+    FakeProject project;
+    const QString link = "usb-Vendor_CamA_01-video-index0";
+    const QString device = "RECORD_APP_CAPTURE_DEVICE=" + project.path("by-id/" + link);
+    addUsbCamera(project.dir(), link, "video21", "Camera A");
+    RecorderController controller(project.config);
+    controller.begin();
+    controller.findCameras();
+    CHECK(controller.profiles().all().size() == 3 && controller.applySettings(2, 5));
+    CHECK(waitFor([&]() { return controller.status().standby; }));
+    CHECK(readText(project.path("standby_args")) == "standby usb\n" && readText(project.path("standby_env")).contains(device + "\n"));
+    CHECK(readText(project.path("runtime/selected_record_profile.json")).contains(link));  // 空闲预览脚本读取它
+    controller.start();
+    CHECK(waitFor([&]() { return controller.phase() == Phase::Recording; }));
+    CHECK(readText(project.path("start_args")) == "start usb\n" && readText(project.path("start_env")).contains(device + "\n"));
+    controller.refresh();
+    CHECK(waitFor([&]() { return project.calls().contains("record status done"); }));
+    CHECK(readText(project.path("status_env")).contains(device + "\n"));
+}
+
 // 按键程序启动的待机：显示它的预览，不抢摄像头，退出时也不停掉它
 void testForeignStandby()
 {
@@ -671,8 +746,22 @@ void testWindow()
     CHECK(enabled(window, "start") && !enabled(window, "stop") && !enabled(window, "mark"));
 
     click(window, "openProfiles");
-    window.findChild<QListWidget *>()->setCurrentRow(1);
+    auto *list = window.findChild<QListWidget *>();
+    CHECK(list->count() == 2);
+    list->setCurrentRow(1);
     click(window, "cancelProfile");
+    const QString link = "usb-Vendor_CamA_01-video-index0";
+    addUsbCamera(project.dir(), link, "video21", "Camera A");  // 插上后重新打开配置页就能看到
+    click(window, "openProfiles");
+    CHECK(list->count() == 3 && list->item(2)->text().contains("Camera A\n") && list->currentRow() == 0);
+    list->setCurrentRow(2);
+    click(window, "applyProfile");
+    CHECK(textOf(window, "profile") == "usb720p30");
+    QFile::remove(project.path("by-id/" + link));
+    click(window, "openProfiles");
+    CHECK(list->count() == 3 && list->item(2)->text().contains("（未连接）") && list->currentRow() == 2);
+    list->setCurrentRow(0);
+    click(window, "applyProfile");
     CHECK(textOf(window, "profile") == "1080p30");
     click(window, "openProfiles");
     window.findChild<QListWidget *>()->setCurrentRow(1);
@@ -761,6 +850,7 @@ int main(int argc, char **argv)
     } tests[] = {
         {"status", testStatus},
         {"profiles", testProfiles},
+        {"usb", testUsbCameras},
         {"ai", testAiSummary},
         {"parser", testParser},
         {"mjpeg", testMjpegClient},
@@ -768,6 +858,7 @@ int main(int argc, char **argv)
         {"flow", testRecordFlow},
         {"standby", testStandby},
         {"settings_race", testSettingsWhilePreviewStarts},
+        {"usb_flow", testUsbFlow},
         {"foreign_standby", testForeignStandby},
         {"shutdown_standby", testShutdownWhileStandbyStarts},
         {"failures", testFailures},

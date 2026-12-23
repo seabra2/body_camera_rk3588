@@ -299,9 +299,6 @@ QWidget *MainWindow::buildConfigPage()
     auto *page = new QWidget;
     page->setObjectName("page");
     profile_list_ = new QListWidget;
-    for (const RecordProfile &profile : controller_.profiles().all()) {
-        profile_list_->addItem(QStringLiteral("%1\n录像 %2，预览 %3").arg(profile.name, profile.videoText(), profile.previewText()));
-    }
     auto *apply = withRole(new QPushButton(QStringLiteral("应用并返回")), "", "applyProfile");
     auto *cancel = withRole(new QPushButton(QStringLiteral("取消")), "plain", "cancelProfile");
     connect(apply, &QPushButton::clicked, this, [this]() { applySettings(); });
@@ -326,7 +323,7 @@ QWidget *MainWindow::buildConfigPage()
     buttons->addWidget(cancel);
     auto *layout = new QVBoxLayout(page);
     layout->addWidget(withRole(new QLabel(QStringLiteral("录像配置")), "title"));
-    layout->addWidget(withRole(new QLabel(QStringLiteral("选择后用于下一次录像")), "hint"));
+    layout->addWidget(withRole(new QLabel(QStringLiteral("选择后用于下一次录像。没有看到 USB 摄像头时，插好后重新打开本页")), "hint"));
     layout->addWidget(profile_list_, 1);
     layout->addWidget(withRole(new QLabel(QStringLiteral("预录")), "title"));
     layout->addWidget(withRole(new QLabel(QStringLiteral("录像开头带上按下“开始”之前的几秒。空闲时摄像头和编码器一直工作，耗电更多")), "hint"));
@@ -339,6 +336,14 @@ QWidget *MainWindow::buildConfigPage()
 
 void MainWindow::openConfigPage()
 {
+    controller_.findCameras();
+    profile_list_->clear();
+    for (const RecordProfile &profile : controller_.profiles().all()) {
+        const bool missing = profile.isUsb() && !QFileInfo::exists(profile.device());
+        profile_list_->addItem(QStringLiteral("%1%2\n录像 %3，预览 %4")
+                                   .arg(profile.name, missing ? QStringLiteral("（未连接）") : QString(), profile.videoText(),
+                                        profile.previewText()));
+    }
     profile_list_->setCurrentRow(controller_.profiles().selectedIndex());
     if (QAbstractButton *button = preroll_buttons_->button(controller_.prerollSeconds())) {
         button->setChecked(true);
