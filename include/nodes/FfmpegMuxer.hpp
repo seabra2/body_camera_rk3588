@@ -40,6 +40,7 @@ public:
     bool failed() const { return writer_.failed(); }
     bool running() { return process_.running(); }
     PacketWriter::Stats stats() const { return writer_.stats(); }
+    std::size_t unreadBytes() const { return writer_.unreadBytes(); }
 
     // 送完剩余数据并等 ffmpeg 正常退出，timeout_ms 为负表示一直等。超时会强制结束。
     bool finish(int timeout_ms);

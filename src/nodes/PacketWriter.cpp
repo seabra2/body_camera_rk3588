@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <utility>
 
 namespace nodes {
@@ -102,6 +103,16 @@ PacketWriter::Stats PacketWriter::stats() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return stats_;
+}
+
+std::size_t PacketWriter::unreadBytes() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    int in_pipe = 0;
+    if (!fd_.valid() || ::ioctl(fd_.get(), FIONREAD, &in_pipe) != 0) {
+        in_pipe = 0;
+    }
+    return queued_bytes_ + static_cast<std::size_t>(in_pipe);
 }
 
 void PacketWriter::join()

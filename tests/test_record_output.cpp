@@ -56,6 +56,7 @@ case "$out" in
   *.mp4) name="$out"; save "$@" ;;
   rtsp://ok) name="$FAKE_DIR/rtsp"; save "$@" ;;
   rtsp://refused) exit 1 ;;
+  rtsp://rejected) head -c 3000 <&3 >/dev/null; sleep 4; exit 1 ;;
   rtsp://stalled) trap '' TERM; while :; do sleep 0.2; done ;;
   rtsp://flaky)
     if [[ ! -e "$FAKE_DIR/flaky" ]]; then touch "$FAKE_DIR/flaky"; head -c 3000 <&3 >/dev/null; exit 1; fi
@@ -623,6 +624,22 @@ void testRtspRefusedOrMissing()
     CHECK(std::string(output.rtspStatus()) == "disabled");
 }
 
+// 服务器过了几秒才拒绝（例如密码错误）：这期间 ffmpeg 一直在，但不再读数据，不能显示正在推流
+void testRtspRejectedLate()
+{
+    const nodes::RecordOutputConfig config = makeConfig("rejected", "rtsp://rejected");
+    nodes::RecordOutput output;
+    Video video;
+    bool streaming = false;
+    CHECK(output.open(config));
+    for (int i = 0; i < 39; ++i) {
+        CHECK(video.write(output, 5, 1000, 20));
+        streaming = streaming || std::string(output.rtspStatus()) == "streaming";
+    }
+    CHECK(!streaming);
+    CHECK(output.finish() && videoOf(config.mp4_path) == video.sent);
+}
+
 void testRtspReconnects()
 {
     const nodes::RecordOutputConfig config = makeConfig("flaky", "rtsp://flaky");
@@ -728,6 +745,7 @@ int main(int argc, char **argv)
         {"segment_names", testSegmentNames},
         {"rtsp_stalled", testRtspStalled},
         {"rtsp_refused", testRtspRefusedOrMissing},
+        {"rtsp_rejected", testRtspRejectedLate},
         {"rtsp_reconnects", testRtspReconnects},
         {"microphone", testMicrophoneProblems},
         {"stop_immediately", testStopImmediately},

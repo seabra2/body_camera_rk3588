@@ -55,6 +55,8 @@ public:
 
     bool failed() const { return failed_.load(); }
     Stats stats() const;
+    // 对端还没有读走的字节数，包括队列和管道里的。只能用于管道
+    std::size_t unreadBytes() const;
 
 private:
     void run();

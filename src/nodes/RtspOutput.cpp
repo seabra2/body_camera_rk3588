@@ -9,8 +9,10 @@ namespace {
 
 using std::chrono::milliseconds;
 
-// ffmpeg 存活这么久才认为推流成功；连接被拒绝时它很快就会退出
+// ffmpeg 存活这么久，并且一直在读走数据，才认为推流成功。只看存活不够：
+// 密码错误时服务器可能过几秒才断开，这期间 ffmpeg 停在建立连接这一步，不读数据。
 constexpr milliseconds kStableTime{3000};
+constexpr int kDrainedChecks = 2;  // 连续这么多次检查时数据都已读完
 constexpr milliseconds kCheckInterval{200};
 constexpr int kFinishTimeoutMs = 2000;
 
@@ -111,12 +113,14 @@ void RtspOutput::run()
             active_ = &muxer;
             waiting_keyframe_ = true;
             broken_ = false;
+            int drained_checks = 0;
             while (!stopping_ && !broken_) {
                 cv_.wait_for(lock, kCheckInterval);
                 if (!stopping_ && !broken_ && !muxer.running()) {
                     markBroken("ffmpeg exited");
                 }
-                if (!broken_ && !waiting_keyframe_ && std::chrono::steady_clock::now() - started_at >= kStableTime) {
+                drained_checks = !waiting_keyframe_ && muxer.unreadBytes() == 0U ? drained_checks + 1 : 0;
+                if (!broken_ && drained_checks >= kDrainedChecks && std::chrono::steady_clock::now() - started_at >= kStableTime) {
                     state_ = State::Streaming;
                 }
             }
