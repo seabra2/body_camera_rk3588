@@ -5,6 +5,7 @@
   starting  启动录像之前，换掉上一次录像的内容
   standby   开始待机之前，保留上一次录像的结果
   finish    录像程序退出之后，检查 MP4 并写入结果，同时在 MP4 旁边生成同名的 .json 说明文件
+  interrupted  录像中途出错之后：正在重试、放弃重试，或者重试时用户要求停止
   mark      录像过程中把当前分段和前一段标记为重点，不写状态文件
   refresh   查询状态时，更新磁盘和摄像头状态；上一次录像没来得及写结果（例如断电）时，检查每个分段并补写
 """
@@ -215,14 +216,30 @@ def finish(status, output, log_path, result, exit_code, check_all=False, standby
     return not error
 
 
+def interrupted(status, phase, restarts):
+    """status 是中断时 finish 写好的结果。重试期间按“启动中”处理，这样可以用停止命令取消。"""
+    status["restart_count"] = restarts
+    status["recording_active"] = False
+    if phase == "gave_up":
+        status["error_message"] = f"重试多次仍不能继续录像。{status.get('error_message', '')}"
+        return
+    status.update(state="starting" if phase == "retrying" else "stopped", error_code="", error_message="")
+    status["startup_state"] = status["state"]
+    if phase == "retrying":
+        status["last_record_message"] = "录像中断，正在重新开始"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("starting", "standby", "finish", "refresh", "mark"))
+    parser.add_argument("command", choices=("starting", "standby", "finish", "refresh", "mark", "interrupted"))
     parser.add_argument("status_path")
     parser.add_argument("--log", default="", help="运行脚本的日志")
     parser.add_argument("--active", default="", help="正在录像的标记文件，写完结果后删除")
     parser.add_argument("--standby", action="store_true", help="程序一直在待机，没有开始录像")
     parser.add_argument("--result", choices=("completed", "stopped"), default="completed")
+    parser.add_argument("--snapshot", default="", help="录像中断时的状态文件")
+    parser.add_argument("--phase", choices=("retrying", "gave_up", "cancelled"), default="retrying")
+    parser.add_argument("--restarts", type=int, default=0)
     parser.add_argument("--exit-code", type=int, default=0)
     args = parser.parse_args()
 
@@ -248,6 +265,9 @@ def main():
     elif args.command == "standby":
         status.update(state="standby", startup_state="starting", recording_active=False, error_code="", error_message="")
         status.pop("capture_started_at", None)
+    elif args.command == "interrupted":
+        status = load(args.snapshot)
+        interrupted(status, args.phase, args.restarts)
     elif args.command == "finish":
         ok = finish(status, output, args.log, args.result, args.exit_code, standby=args.standby)
     elif active and status.get("state") == "stopped":
@@ -263,7 +283,7 @@ def main():
         status.update(state="stopped", startup_state="stopped", last_record_result="none")
     update_device_info(status, args.status_path)
     write_json(args.status_path, status)
-    if active and args.command not in ("starting", "standby"):
+    if active and args.command not in ("starting", "standby", "interrupted"):
         os.unlink(args.active)  # 结果已经写到磁盘才能删
     return 0 if ok else 1
 

@@ -1,0 +1,23 @@
+# 由 scripts/install_autostart.sh 填入项目路径后安装
+[Unit]
+Description=执法记录仪按键程序
+After=body-camera-save.service
+RequiresMountsFor="@ROOT@"
+# 驱动可能加载得比较晚，一直重试
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=@ROOT@
+Environment="RECORD_APP_ROOT=@ROOT@"
+EnvironmentFile=-/etc/default/body-camera
+ExecStartPre=-/bin/sh -c '[ -e /dev/record_panel ] || insmod drivers/record_panel/record_panel.ko'
+ExecStart="@ROOT@/build/record_panel_app"
+Restart=always
+RestartSec=3
+# 只结束按键程序自己。录像由它启动，但不能跟着它一起停
+KillMode=process
+OOMPolicy=continue
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

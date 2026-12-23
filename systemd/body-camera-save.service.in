@@ -1,0 +1,17 @@
+# 由 scripts/install_autostart.sh 填入项目路径后安装
+# 开机时什么都不做；关机时在按键程序停止之后，停止录像并等它保存完
+[Unit]
+Description=执法记录仪关机前保存录像
+RequiresMountsFor="@ROOT@"
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=@ROOT@
+EnvironmentFile=-/etc/default/body-camera
+ExecStart=/bin/true
+ExecStop=/bin/bash "@ROOT@/scripts/record_app_control.sh" stop
+TimeoutStopSec=40
+
+[Install]
+WantedBy=multi-user.target

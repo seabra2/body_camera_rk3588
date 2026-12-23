@@ -84,7 +84,8 @@ std::string RuntimeStatus::toJson() const
         .add("last_record_path", record_path)
         .add("last_record_size_bytes", 0)  // 录像结束后由 record_app_status.py 填写
         .add("last_record_message", last_record_message)
-        .add("segment_count", segment_count);
+        .add("segment_count", segment_count)
+        .add("restart_count", restart_count);
     json.add("record_profile", record_profile)
         .add("video_width", video_width)
         .add("video_height", video_height)

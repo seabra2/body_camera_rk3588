@@ -271,6 +271,7 @@ RecordApp::RecordApp(const DemoPipelineConfig &config) : config_(config)
     }
     status_.audio_enabled = live_mux_ && !envEnabled("RECORD_APP_DISABLE_AUDIO");
     status_.container = live_mux_ || config.enable_mp4_mux ? "mp4" : mpp_encoder_codec_name(config.codec);
+    status_.restart_count = envUint("RECORD_APP_RESTARTS", 0U);  // 由 record_app_control.sh 设置
     status_.record_profile = envString("RECORD_APP_RECORD_PROFILE", "unknown");
     status_.video_width = envUint("RECORD_APP_VIDEO_WIDTH", config.width);
     status_.video_height = envUint("RECORD_APP_VIDEO_HEIGHT", config.height);

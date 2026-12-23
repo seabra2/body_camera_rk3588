@@ -64,6 +64,8 @@ RECORD_PANEL_MODE=usb ./build/record_panel_app    # 用 USB 摄像头录像
 RECORD_PANEL_PREROLL_SEC=10 ./build/record_panel_app   # 预录：录像开头带上按键之前的 10 秒
 ```
 
+开机自动启动用 `sudo bash scripts/install_autostart.sh install`，见 [README](../../README.md)。
+
 - 短按在松开时生效：空闲或出错时开始录像，录像时停止。
 - 按住 1 秒以上再松开算长按：录像时把当前分段和前一段标记为重点，循环覆盖时不会删除。标记成功后录像灯灭一下，失败则错误灯亮一下。
 - 开始或停止还没执行完、正在保存时，按键无效。

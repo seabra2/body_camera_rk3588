@@ -1,0 +1,9 @@
+# 执法记录仪开机自启的设置，修改后运行 systemctl restart body-camera-panel。
+# 可以使用 README 和 record_app_control.sh help 中列出的所有环境变量，去掉行首的 # 才生效。
+
+# 录像模式：base、osd、rga720、rga720-osd、usb
+#RECORD_PANEL_MODE=base
+# 空闲时待机，录像开头带上按键之前的几秒，最多 30
+#RECORD_PANEL_PREROLL_SEC=0
+# 录像中途崩溃后，最多连续重试几次，0 表示不重试
+#RECORD_APP_RESTART_MAX=5

@@ -63,7 +63,8 @@ else:
 FAKE
 cat >"$WORK_DIR/record_app" <<'FAKE'
 #!/usr/bin/env python3
-"""假的录像程序。FAKE_SEGMENTS 是分段数，0 表示不分段。FAKE_MODE：normal、crash（中途退出）、broken（文件不完整）、stubborn（收到 SIGTERM 才停）、nocapture（没有画面）、early（一开始就写出文件）"""
+"""假的录像程序。FAKE_SEGMENTS 是分段数，0 表示不分段。FAKE_MODE：normal、crash（中途退出）、broken（文件不完整）、stubborn（收到 SIGTERM 才停）、nocapture（没有画面）、early（一开始就写出文件）、
+flaky（录像中途退出 FAKE_CRASHES 次，之后恢复正常）、dead（中途退出，之后再也启动不了）"""
 import json
 import os
 import shutil
@@ -75,6 +76,14 @@ mode = os.environ.get("FAKE_MODE", "normal")
 root = os.environ["ROOT"]
 output = os.environ.get("RECORD_APP_LIVE_MUX_OUTPUT", "")
 status_path = os.environ.get("RECORD_APP_STATUS_PATH", "")
+if mode in ("flaky", "dead"):
+    runs = root + "/runs"
+    open(runs, "a").write(output + "\n")
+    count = len(open(runs).readlines())
+    if mode == "dead" and count > 1:
+        mode = "unavailable"
+    else:
+        mode = "late_crash" if mode == "dead" or count <= int(os.environ.get("FAKE_CRASHES", "1")) else "normal"
 stop = []
 signal.signal(signal.SIGINT, lambda *_: mode == "stubborn" or stop.append(1))
 signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
@@ -86,8 +95,8 @@ def write(state, **extra):
     if not status_path:
         return
     status = {"state": state, "startup_state": "capturing", "recording_active": state == "running", "last_record_result": "running",
-              "last_record_path": output, "temperature_c": 45.5, "record_profile": "p1", "encoder_input_frames": 300, **extra}
-    if mode != "nocapture":
+              "restart_count": int(os.environ.get("RECORD_APP_RESTARTS", "0")), "last_record_path": output, "temperature_c": 45.5, "record_profile": "p1", "encoder_input_frames": 300, **extra}
+    if mode not in ("nocapture", "unavailable"):
         status["capture_started_at"] = "2026-01-01T00:00:00+0800"
     json.dump(status, open(status_path + ".tmp", "w"))
     os.replace(status_path + ".tmp", status_path)
@@ -106,6 +115,9 @@ if preroll:
         write("stopped", last_record_result="none")
         sys.exit(0)
     mode, output = captured, open(active).read().strip()
+if mode == "unavailable":
+    write("error", error_code="RECORD_APP_FAILED")
+    sys.exit(1)
 write("running")
 
 
@@ -121,7 +133,7 @@ if mode == "early":
 frames = [line for line in open(sys.argv[2]) if line.startswith("FRAME_COUNT=")][-1].strip()
 endless = frames == "FRAME_COUNT=0" or "RECORD_APP_PREVIEW_ONLY" in os.environ
 deadline = time.time() + (60 if endless else 0.3)
-if mode in ("crash", "broken"):
+if mode in ("crash", "late_crash", "broken"):
     deadline = time.time() + 1.5
 while not stop and time.time() < deadline:
     time.sleep(0.02)
@@ -129,7 +141,7 @@ if mode == "nocapture":
     sys.exit(1)
 if output:
     save()
-if mode in ("crash", "broken"):
+if mode in ("crash", "late_crash", "broken"):
     write("error", error_code="RECORD_APP_FAILED")
     sys.exit(1)
 write("stopped")
@@ -316,6 +328,81 @@ test_standby() {
   check '! RECORD_APP_PREROLL_SEC=5 "$ROOT/scripts/run_record_app_live_mux.sh" base 1 2>"$ROOT/output" && grep -q "standby" "$ROOT/output"'
 }
 
+# 录像中途崩溃：保存已录到的部分，接着录到新文件
+test_resume() {
+  local control_dir="$ROOT/logs/record_app_control" base="$ROOT/media/a" pid
+  export RECORD_APP_RECORD_MODE=manual RECORD_APP_LIVE_MUX_OUTPUT="$base.mp4" FAKE_SEGMENTS=2 FAKE_MODE=flaky
+  echo "GOOD old" >"${base}_r1_part000.mp4"  # 已有的录像不能被覆盖
+  check 'FAKE_CRASHES=2 control start'
+  pid="$(cat "$control_dir/record_app.pid")"
+  check 'wait_until "[[ \$(field state) == starting && \$(field restart_count) == 1 ]]"'
+  check '[[ "$(field last_record_message)" == *正在重新开始* && "$(field error_message)" == "" ]]'
+  check 'control start && grep -q "already running pid=$pid" "$ROOT/output"'
+  check 'wait_until "[[ \$(field state) == running && \$(field restart_count) == 2 ]]"'
+  check '[[ "$(field result "$base.json")" == failed && "$(field result "${base}_r2.json")" == failed ]]'
+  check '[[ "$(cat "$control_dir/record_app.active")" == "${base}_r3.mp4" && "$(cat "$control_dir/record_app.pid")" == "$pid" ]]'
+  check 'control stop && [[ "$(field state)" == stopped && "$(field last_record_result)" == stopped ]]'
+  check '[[ "$(field last_record_path)" == "${base}_r3_part001.mp4" && "$(field result "${base}_r3.json")" == stopped ]]'
+  check '[[ "$(cat "${base}_r1_part000.mp4")" == "GOOD old" && "$(cat "${base}_part000.mp4")" == "GOOD video" ]]'
+
+  # 等待重试时停止：很快停下来，不再录
+  : >"$ROOT/runs"
+  check 'FAKE_CRASHES=9 RECORD_APP_RESTART_DELAY_SEC=60 control start && wait_until "[[ \$(field state) == starting && \$(field restart_count) == 1 ]]"'
+  check 'SECONDS=0; control stop && ((SECONDS < 3)) && [[ "$(wc -l <"$ROOT/runs")" == 1 ]]'
+  check '[[ "$(field state)" == stopped && "$(field last_record_result)" == failed && "$(field error_message)" == "" ]]'
+  check 'control status && [[ "$(field state)" == stopped && "$(field last_record_path)" == "${base}_part001.mp4" ]]'
+
+  # 关掉这个功能，或者是定时录像：和以前一样报告错误
+  : >"$ROOT/runs"
+  check 'RECORD_APP_RESTART_MAX=0 control start && wait_until "[[ \$(field last_record_result) == failed ]]"'
+  check 'wait_until "control status && grep -q \"record_app_control: stopped\" \"$ROOT/output\""'
+  check '[[ "$(wc -l <"$ROOT/runs")" == 1 && "$(field state)" == error ]]'
+  : >"$ROOT/runs"
+  check 'RECORD_APP_RECORD_MODE=duration control start && wait_until "[[ \$(field last_record_result) == failed ]]"'
+  check 'wait_until "control status && grep -q \"record_app_control: stopped\" \"$ROOT/output\""'
+  check '[[ "$(wc -l <"$ROOT/runs")" == 1 && "$(field state)" == error ]]'
+}
+
+# 一直恢复不了：几次之后停下并报错，已录到的部分还在
+test_resume_gives_up() {
+  local base="$ROOT/media/a"
+  export RECORD_APP_RECORD_MODE=manual RECORD_APP_LIVE_MUX_OUTPUT="$base.mp4" FAKE_SEGMENTS=1 FAKE_MODE=dead
+  export RECORD_APP_RESTART_MAX=2
+  check 'control start && wait_until "[[ \$(field error_message) == 重试多次仍不能继续录像* ]]"'
+  check '[[ "$(field state)" == error && "$(field restart_count)" == 2 && "$(field last_record_result)" == failed ]]'
+  check '[[ "$(field last_record_path)" == "${base}_part000.mp4" && "$(wc -l <"$ROOT/runs")" == 3 ]]'
+  check 'wait_until "control status && grep -q \"record_app_control: stopped\" \"$ROOT/output\""'
+  check '[[ "$(field state)" == error && ! -e "$ROOT/logs/record_app_control/record_app.active" ]]'
+
+  # 从待机开始的录像也能接着录，重新开始时不再待机
+  : >"$ROOT/runs"
+  export FAKE_MODE=flaky
+  unset RECORD_APP_LIVE_MUX_OUTPUT
+  check 'control standby && RECORD_APP_LIVE_MUX_OUTPUT="$ROOT/media/b.mp4" control start'
+  check 'wait_until "[[ \$(field state) == running && \$(field restart_count) == 1 ]]"'
+  check '[[ "$(field RECORD_APP_PREROLL_SEC "$ROOT/used_env.json")" == None ]]'
+  check 'control stop && [[ "$(field last_record_path)" == "$ROOT/media/b_r1_part000.mp4" ]]'
+}
+
+# 开机自启：装到临时目录，检查生成的服务文件
+test_autostart() {
+  local install="$ROOT/scripts/install_autostart.sh" units="$ROOT/dest/etc/systemd/system" settings="$ROOT/dest/etc/default/body-camera"
+  export DESTDIR="$ROOT/dest"
+  cp -r "$SOURCE_DIR/systemd" "$ROOT/"
+  check '! bash "$install" 2>/dev/null && ! bash "$install" install 2>"$ROOT/output" && grep -q "record_panel_app not found" "$ROOT/output"'
+  printf '#!/bin/sh\n' >"$ROOT/build/record_panel_app" && chmod +x "$ROOT/build/record_panel_app"
+  check '"$install" install >"$ROOT/output"'
+  check 'grep -qxF "ExecStart=\"$ROOT/build/record_panel_app\"" "$units/body-camera-panel.service"'
+  check 'grep -qxF "ExecStop=/bin/bash \"$ROOT/scripts/record_app_control.sh\" stop" "$units/body-camera-save.service"'
+  check '[[ "$(grep -cxF "RequiresMountsFor=\"$ROOT\"" "$units"/*.service | grep -c ":1$")" == 2 ]]'  # 路径里有空格，要加引号
+  check 'grep -qx KillMode=process "$units/body-camera-panel.service" && ! grep -r @ROOT@ "$units"'
+  check '! grep -v "^#" "$settings" | grep .'  # 默认没有任何设置
+  echo RECORD_PANEL_MODE=usb >"$settings"
+  check '"$install" install >/dev/null && [[ "$(cat "$settings")" == RECORD_PANEL_MODE=usb ]]'
+  check '"$install" uninstall >/dev/null && [[ -z "$(ls "$units")" && -e "$settings" ]]'
+  check '((EUID == 0)) || ! DESTDIR= "$install" install 2>/dev/null'
+}
+
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
 test_start_failure() {
   local old="$ROOT/media/old.mp4"
@@ -469,7 +556,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script preview)
+tests=(resume resume_gives_up autostart manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

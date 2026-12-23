@@ -4,6 +4,8 @@
 # start 会启动一个监护进程（supervise），由它运行 run_record_app_live_mux.sh，等录像程序退出后
 # 检查 MP4、写入结果。监护进程和录像程序在同一个进程组里，PID 文件记录的是监护进程，
 # 所以“PID 文件里的进程还在”就表示录像或收尾还没有完成。
+#
+# 录到 stop 为止的录像中途出错退出时，监护进程保存已录到的部分，再接着录到新文件 <名称>_r1、_r2……
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +19,9 @@ LAST_LOG_FILE="$CONTROL_DIR/record_app.last_log"    # 最近一次录像的日�
 export RECORD_APP_ACTIVE_FILE="$CONTROL_DIR/record_app.active"
 export RECORD_APP_MARK_SCRIPT="$SELF" # 识别到名单中的车牌时，录像程序用它标记重点
 STANDBY_FILE="$CONTROL_DIR/record_app.standby"      # 待机时存在，内容是录像模式
+SNAPSHOT_FILE="$CONTROL_DIR/record_app.interrupted"  # 录像中断时的状态，重试期间使用
+RESTART_MAX="${RECORD_APP_RESTART_MAX:-5}"
+RESTART_DELAY_SEC="${RECORD_APP_RESTART_DELAY_SEC:-1}"
 STOP_TIMEOUT_SEC="${RECORD_APP_STOP_TIMEOUT_SEC:-8}"
 STOP_LIMIT_SEC=25  # 界面最多等停止命令 30 秒
 export RECORD_APP_STATUS_PATH="${RECORD_APP_STATUS_PATH:-$ROOT_DIR/media/test_output/record_app_status.json}"
@@ -34,6 +39,8 @@ usage: $0 start [base|osd|rga720|rga720-osd|usb] [seconds]
 env:
   RECORD_APP_RECORD_MODE=duration|manual   manual 表示录到 stop 为止
   RECORD_APP_PREROLL_SEC=10                待机时保留的秒数，1 到 30
+  RECORD_APP_RESTART_MAX=5                 录到 stop 为止的录像中途出错时，最多连续重试几次，0 表示不重试
+  RECORD_APP_RESTART_DELAY_SEC=1           第一次重试前等几秒，之后每次加倍
   RECORD_APP_STATUS_PATH=$RECORD_APP_STATUS_PATH
   RECORD_APP_CONTROL_DIR=$CONTROL_DIR
   RECORD_APP_STOP_TIMEOUT_SEC=$STOP_TIMEOUT_SEC   超过这么久没停下来就再发一次 SIGTERM
@@ -187,15 +194,103 @@ launch() {
 # 监护进程。后台启动的程序默认忽略 SIGINT，所以停止时发给整组的 SIGINT 只有 record_app 会响应。
 # 对 SIGTERM 也只是等子进程退出（见 run_record_app_live_mux.sh），这样总能执行到收尾。
 supervise() {
-  local code=0 standby=()
-  trap : TERM
-  VERIFY="${VERIFY:-0}" "$ROOT_DIR/scripts/run_record_app_live_mux.sh" "$@" || code=$?
-  trap '' TERM
-  echo "record_app_control: backend exited code=$code"
+  local code failures=0 restarts=0 base="" delay started captured
+  while true; do
+    code=0
+    started="$SECONDS"
+    trap : TERM
+    VERIFY="${VERIFY:-0}" "$ROOT_DIR/scripts/run_record_app_live_mux.sh" "$@" || code=$?
+    trap '' TERM
+    echo "record_app_control: backend exited code=$code"
+
+    captured=0
+    if [[ -f "$RECORD_APP_ACTIVE_FILE" ]] && grep -q '"capture_started_at": *"[^"]' "$RECORD_APP_STATUS_PATH"; then
+      captured=1
+    fi
+    if ((restarts > 0 && !captured)) && [[ -f "$STOP_FILE" ]]; then
+      give_up cancelled "$restarts"
+      return 0
+    fi
+    # 只有录像中途出错才接着录。第一次就没录上，直接报告错误
+    if ((code == 0 || (captured == 0 && restarts == 0) || RESTART_MAX == 0)) || [[ -f "$STOP_FILE" ||
+      "${RECORD_APP_RECORD_MODE:-duration}" != manual ]]; then
+      finish "$code"
+      return
+    fi
+
+    if ((captured)); then
+      if [[ -z "$base" ]]; then
+        base="$(cat "$RECORD_APP_ACTIVE_FILE")"
+        base="${base%.mp4}"
+      fi
+      finish "$code" || true
+      cp "$RECORD_APP_STATUS_PATH" "$SNAPSHOT_FILE"
+      if ((SECONDS - started >= 60)); then # 录了一阵子才出错，不算连续失败
+        failures=0
+      fi
+    else
+      rm -f -- "${RECORD_APP_ACTIVE_FILE:?}"
+    fi
+    if ((failures >= RESTART_MAX)); then
+      give_up gave_up "$restarts"
+      return 1
+    fi
+
+    restarts=$((restarts + 1))
+    delay=$((RESTART_DELAY_SEC << failures))
+    failures=$((failures + 1))
+    interrupted retrying "$restarts"
+    echo "record_app_control: recording interrupted, restart $restarts in ${delay}s"
+    trap : TERM
+    for ((; delay > 0; --delay)); do
+      for _ in {1..5}; do
+        [[ ! -f "$STOP_FILE" ]] || break 2
+        sleep 0.2 || true
+      done
+    done
+    trap '' TERM
+    if [[ -f "$STOP_FILE" ]]; then
+      give_up cancelled "$restarts"
+      return 0
+    fi
+
+    unset RECORD_APP_PREROLL_SEC # 从待机开始的录像，重新开始时不再待机
+    RECORD_APP_LIVE_MUX_OUTPUT="$(next_output "$base")"
+    RECORD_APP_STARTED_AT_MS="$(date +%s%3N)"
+    export RECORD_APP_LIVE_MUX_OUTPUT RECORD_APP_STARTED_AT_MS RECORD_APP_RESTARTS="$restarts"
+  done
+}
+
+# 录像程序退出后，检查文件并写入结果
+finish() {
+  local standby=()
   if [[ -f "$STANDBY_FILE" ]]; then # 开始录像时会删掉，还在说明一直没有录像
     standby=(--standby)
   fi
-  update_status finish "${standby[@]}" --active "$RECORD_APP_ACTIVE_FILE" --log "$(cat "$LAST_LOG_FILE")" --result "$(stop_result)" --exit-code "$code"
+  update_status finish "${standby[@]}" --active "$RECORD_APP_ACTIVE_FILE" --log "$(cat "$LAST_LOG_FILE")" --result "$(stop_result)" --exit-code "$1"
+}
+
+# 录像中断之后的状态：retrying 正在重试，gave_up 重试多次仍不行，cancelled 重试时用户要求停止
+interrupted() {
+  update_status interrupted --snapshot "$SNAPSHOT_FILE" --phase "$1" --restarts "$2"
+}
+
+give_up() {
+  echo "record_app_control: $1 after $2 restarts"
+  rm -f -- "${RECORD_APP_ACTIVE_FILE:?}"
+  interrupted "$@"
+  rm -f -- "${SNAPSHOT_FILE:?}"
+}
+
+# 接着录时使用的文件名：<名称>_r1.mp4、<名称>_r2.mp4……，不和已有的录像重名
+next_output() {
+  local i=0 files
+  while true; do
+    i=$((i + 1))
+    files=("$1_r$i"*.mp4)
+    [[ -e "${files[0]}" ]] || break
+  done
+  echo "$1_r$i.mp4"
 }
 
 stop() {

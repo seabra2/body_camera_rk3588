@@ -19,6 +19,7 @@ struct RuntimeStatus {
     std::string error_message;
 
     std::string record_path;
+    std::uint32_t restart_count = 0;  // 这次录像中断后重新开始过几次
     std::uint32_t segment_count = 0;  // 这次录像已经有几个文件
     std::string preview_url;  // 空表示没有预览
     std::string rtsp_url;     // 空表示没有推流

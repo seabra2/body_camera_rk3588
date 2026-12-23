@@ -53,6 +53,8 @@ flowchart LR
 | 4K30 | 实验性，未验证，未开放 |
 | RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 RTSP 服务器 MediaMTX v1.23.0 验证过正常观看、服务器重启、卡住和密码错误，未上板，也没有在真实网络中验证 |
 | 实体按键和指示灯 | 驱动和应用已写完，编译和单元测试已通过，未上板 |
+| 录像中断后接着录 | 录像程序中途出错退出时，保存已录到的部分，自动录到新文件；连续失败几次后停下并报错。用假的录像程序测试通过，未上板 |
+| 开机自启 | 开机后启动按键程序，不自动录像；关机前停止并保存录像。在虚拟机上用真实的 systemd 和假的录像程序验证过，未上板 |
 | 60 fps | 未验证，未开放；取决于传感器驱动是否提供该模式 |
 
 ## 目录
@@ -66,6 +68,7 @@ flowchart LR
 | `drivers/` | 内核驱动：[录像按键和指示灯](drivers/record_panel/README.md) |
 | `config/`、`configs/` | 采集编码参数、录像档位 |
 | `scripts/` | 运行、控制与验证脚本 |
+| `systemd/` | 开机自启的服务文件和默认设置 |
 | `tools/plate/` | [车牌模型的导出、量化和精度对比](tools/plate/README.md)，在 PC 上运行 |
 | `tools/plate_server.py` | 测试用的车牌接收后台 |
 | `third_party/` | RKNN 的头文件、运行库和模型，RGA 头文件（只给测试用）；MPP 由 `scripts/build_mpp.sh` 下载编译，不放在仓库里 |
@@ -127,6 +130,18 @@ bash scripts/record_app_control.sh stop                                     # �
 ```
 
 图形界面在“录像配置”页可以开启预录，空闲时自动待机。待机会占用摄像头，界面正在显示空闲预览时，不要另外用命令待机。按键程序可以自动待机，见 [录像按键和指示灯](drivers/record_panel/README.md)。
+
+录到 `stop` 为止的录像（`RECORD_APP_RECORD_MODE=manual`，按键和界面都用这种方式）中途出错退出时，会自动接着录到 `<名称>_r1`、`<名称>_r2`……。连续失败时等待时间逐次加倍，默认重试 5 次后停下并报错，用 `RECORD_APP_RESTART_MAX` 修改，设为 0 则不重试。中断期间的画面会丢失。
+
+开机自启用 systemd 实现，先编译 `record_panel_app`，再安装：
+
+```bash
+sudo bash scripts/install_autostart.sh install    # 设置在 /etc/default/body-camera
+systemctl status body-camera-panel                # 按键程序，日志用 journalctl -u body-camera-panel 查看
+sudo bash scripts/install_autostart.sh uninstall
+```
+
+开机后只启动按键程序，按键后才录像。按键程序崩溃时自动重启，正在进行的录像不受影响；正常关机时先停止并保存录像。
 
 图形界面使用 `bash scripts/run_qt_frontend_real_screen.sh`，插好 USB 摄像头后在“录像配置”页选择；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
 
@@ -260,7 +275,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
 | `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错、过慢或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
-| `test_scripts` | 控制脚本：开始和停止、录像中途失败、断电后恢复、重新配置的条件 |
+| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、重新配置的条件、安装开机自启 |
 | `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
