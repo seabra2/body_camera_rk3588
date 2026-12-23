@@ -46,7 +46,7 @@ flowchart LR
 | HTTP MJPEG 预览 | 已实现，待上板验证；浏览器和 Qt 界面共用 |
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
 | 4K30 | 实验性，未验证，未开放 |
-| RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 ffmpeg 接收端验证过，未用 RTSP 服务器和开发板验证 |
+| RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 RTSP 服务器 MediaMTX v1.23.0 验证过正常观看、服务器重启、卡住和密码错误，未上板，也没有在真实网络中验证 |
 | 实体按键和指示灯 | 驱动和应用已写完，编译和单元测试已通过，未上板 |
 | 60 fps | 未验证，未开放；取决于传感器驱动是否提供该模式 |
 
@@ -157,6 +157,7 @@ make test_record_panel     # 按键控制录像和标记重点、自动待机、
 make test_frontend         # Qt 界面：开始和停止的顺序、脚本卡住、状态文件损坏、预览重连，需要 Qt5
 make test_record_output    # 推流卡住或断开、麦克风失灵时，本地录像仍然完整；声音时间的推算
 make test_segment_recording  # 用真实的 ffmpeg（带 libx264、libx265）：分段不丢帧，强制结束后仍能播放，掉帧和丢失声音后音画对齐
+MEDIAMTX=<mediamtx 程序路径> make test_segment_recording  # 可选：向真正的 RTSP 服务器推流，程序要自己下载
 make test_ts_writer        # MPEG-TS 打包：包结构、时间戳、掉帧和超长录像，需要 ffmpeg 带 libx264、libx265
 make test_record_pipeline  # 整个录像流程：普通录像、待机预录、开始失败，需要 ffmpeg 带 libx264
 make test_storage_cleaner  # 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删
@@ -175,6 +176,8 @@ make test_mpp_encoder      # 行填充、分段输出、硬件超时、资源释
 - 界面中的 USB 摄像头固定使用 720p30 MJPEG，不会检查摄像头是否支持；不支持时录像和预览可能启动失败。
 - 录像路径上每帧有 3 次 CPU 整帧拷贝，转换格式或用 CPU 缩放时更多。
 - 麦克风和摄像头自身的延迟没有测量，可能有固定的音画偏移。声卡时钟误差只在单元测试中模拟过，长时间录像的漂移未上板测量。
+- 推流时，MediaMTX 默认按收到数据的时刻重新计时，观看端的音画误差在电脑上测到最大 116 ms；在服务器配置中设置 `useAbsoluteTimestamp: yes` 后不超过 10 ms，但推流开始约 5 秒后才有画面。
+- 推流地址中的用户名和密码会以明文出现在状态文件、日志和 ffmpeg 的命令行中。
 - 掉帧时画面会停住，直到下一帧到来。
 - HTTP 预览没有鉴权，默认监听所有网卡，只能在可信网络中使用。
 
