@@ -412,7 +412,7 @@ public:
         write(path("scripts/preview_only_control.sh"),
               log + "echo \"preview $1\" >> \"$R/calls\"\n[ -f \"$R/fail_preview\" ] && { echo 没有摄像头; exit 1; }\nsleep 0.1\necho \"preview $1 done\" >> \"$R/calls\"\n", true);
         after("start", R"({"state":"running","startup_state":"capturing","recording_active":true,"recording_elapsed_ms":3661000,
-            "preview_url":"http://0.0.0.0:18080/stream.mjpg","rtsp_status":"unavailable","ai_status":"disabled","audio_status":"ok",
+            "preview_url":"http://0.0.0.0:18080/stream.mjpg","rtsp_status":"reconnecting","ai_status":"disabled","audio_status":"ok",
             "record_profile":"720p30","actual_capture_width":1280,"actual_capture_height":720,"actual_capture_fps":29.97})");
         after("stop", R"({"state":"stopped","startup_state":"stopped","last_record_result":"stopped","segment_count":3,"last_record_path":"/x/a.mp4","last_record_size_bytes":1048576})");
         after("standby", R"({"state":"standby","startup_state":"capturing","last_record_result":"none","audio_status":"ok",
@@ -787,6 +787,14 @@ void testWindow()
     CHECK(textOf(window, "stream") == "推流中断" && textOf(window, "audio") == "正常" && textOf(window, "ai") == "关闭");
     CHECK(textOf(window, "capture") == "1280x720@29.97" && textOf(window, "live") == "● 录像");
     CHECK(window.findChild<QLabel *>("message")->isHidden());
+    // 后端 RtspOutput::stateName 的每一种取值
+    const QString recording_status = readText(project.config.status_path);
+    const QStringList stream_texts = {"connecting", "推流连接中", "streaming", "推流中", "disabled", "未推流", "reconnecting", "推流中断"};
+    for (int i = 0; i < stream_texts.size(); i += 2) {
+        QString json = recording_status;
+        write(project.config.status_path, json.replace("\"reconnecting\"", "\"" + stream_texts[i] + "\"").toUtf8());
+        CHECK(waitFor([&]() { return textOf(window, "stream") == stream_texts[i + 1]; }));
+    }
 
     click(window, "mark");
     CHECK(waitFor([&]() { return window.findChild<QPushButton *>("mark")->text() == "已标记 ✓"; }));

@@ -99,6 +99,18 @@ QString deviceText(const QString &status)
     return status == "idle" ? QStringLiteral("空闲") : QStringLiteral("未知");
 }
 
+// 取值见后端的 RtspOutput::stateName
+QString streamText(const QString &status)
+{
+    if (status == "streaming") {
+        return QStringLiteral("推流中");
+    }
+    if (status == "reconnecting") {
+        return QStringLiteral("推流中断");
+    }
+    return status == "connecting" ? QStringLiteral("推流连接中") : QStringLiteral("未推流");
+}
+
 QString sizeText(int width, int height, const QString &fps)
 {
     return width > 0 ? QStringLiteral("%1x%2@%3").arg(width).arg(height).arg(fps) : QStringLiteral("未知");
@@ -420,10 +432,9 @@ void MainWindow::refreshView()
 
     duration_->setText(recording ? durationText(status.elapsed_ms) : QStringLiteral("--:--:--"));
     // 推流、音频和 AI 的状态只在录像时有意义，停止后状态文件里留下的是上一次的值
-    const bool streaming = recording && status.rtsp_status == "ok";
-    const bool stream_broken = recording && status.rtsp_status == "unavailable";
-    stream_badge_->setText(streaming ? QStringLiteral("推流中") : stream_broken ? QStringLiteral("推流中断") : QStringLiteral("未推流"));
-    setTone(stream_badge_, streaming ? "good" : stream_broken ? "bad" : "");
+    const QString stream = recording ? status.rtsp_status : QString();
+    stream_badge_->setText(streamText(stream));
+    setTone(stream_badge_, stream == "streaming" ? "good" : stream == "reconnecting" ? "bad" : "");
     audio_->setText(recording ? deviceText(status.audio_status) : QStringLiteral("未录音"));
     if (recording && status.ai_status == "ok") {
         ai_summary_.update(controller_.resolvePath(status.ai_result_path));
