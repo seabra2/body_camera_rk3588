@@ -133,6 +133,13 @@ make qt_frontend                         # Qt 界面，需要 Qt5（Debian/Ubunt
 make record_panel_app                    # 按键和指示灯程序，需要先加载驱动，见 drivers/record_panel/
 ```
 
+AI 检测要在编译和运行时都启用。下面的命令每 5 帧检测一次，结果写到指定的 JSONL 文件；使用 `third_party/rknn_detector/` 中自带的模型，可以用 `RECORD_APP_AI_MODEL` 换成别的 YOLOv5 模型：
+
+```bash
+USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
+  RECORD_APP_AI_RESULT_PATH=media/test_output/ai.jsonl bash scripts/run_record_app_live_mux.sh base 10
+```
+
 切换 `USE_*` 开关时要加 `-B` 强制重编，否则会沿用旧的目标文件。
 
 ## 测试
