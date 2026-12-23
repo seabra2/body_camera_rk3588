@@ -5,7 +5,7 @@ set -uo pipefail
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="$(mktemp -d /tmp/test_scripts.XXXXXX)"
 unset "${!RECORD_APP_@}" VERIFY AUDIO_DEVICE
-export APPLY_REAL_CAMERA_IQ=0 PATH="$WORK_DIR/bin:$PATH"
+export PATH="$WORK_DIR/bin:$PATH"
 
 check() {
   echo x >>"$ROOT/checks"
@@ -403,6 +403,33 @@ test_autostart() {
   check '((EUID == 0)) || ! DESTDIR= "$install" install 2>/dev/null'
 }
 
+# OV13855 的参数：安装时设一次，录像时不碰；设不成也不影响安装和录像
+test_camera_params() {
+  local install="$ROOT/scripts/install_autostart.sh" iq="$ROOT/dest/etc/iqfiles/ov13855_CMK-OT2016-FV1_default.json"
+  export DESTDIR="$ROOT/dest"
+  cp -r "$SOURCE_DIR/systemd" "$ROOT/"
+  printf '#!/bin/sh\n' >"$ROOT/build/record_panel_app" && chmod +x "$ROOT/build/record_panel_app"
+  printf '#!/bin/sh\necho "$*" >>"$ROOT/systemctl_calls"\n' >"$ROOT/systemctl" && chmod +x "$ROOT/systemctl"
+  export PATH="$ROOT:$PATH"
+  mkdir -p "$(dirname "$iq")"
+  cat >"$iq" <<'IQ'
+{"main_scene": [{"sub_scene": [{"scene_isp30": {"ae_calib": {
+  "CommCtrl": {"AecFrameRateMode": {"isFpsFix": 0, "FpsValue": 0}},
+  "LinearAeCtrl": {"Route": {"TimeDot": [0, 0.01, 0.06], "TimeDot_len": 3}}}}}]}]}
+IQ
+  check '"$install" install >"$ROOT/output" 2>&1 && grep -q "\"FpsValue\": 30" "$iq" && grep -q 0.025 "$iq"'
+  check '[[ "$(ls "$iq".bak.* | wc -l)" == 1 && "$(cat "$iq".bak.*)" == *0.06* ]]'
+  sleep 1.1  # 备份的名字精确到秒
+  check '"$install" install >"$ROOT/output" 2>&1 && [[ "$(ls "$iq".bak.* | wc -l)" == 1 ]]'  # 重复运行不再备份
+  check '[[ ! -e "$ROOT/systemctl_calls" ]]'  # 装到别的目录时不能重启本机的服务
+
+  echo '{}' >"$iq"  # 格式不认识
+  check '"$install" install >"$ROOT/output" 2>&1 && grep -q "warning: cannot set OV13855" "$ROOT/output" && [[ "$(cat "$iq")" == "{}" ]]'
+  rm "$iq"
+  check '"$install" install >"$ROOT/output" 2>&1 && ! grep -q OV13855 "$ROOT/output"'
+  check 'IQ_FILE="$iq" control start && wait_until "[[ \$(field last_record_result) == completed ]]" && [[ ! -e "$ROOT/systemctl_calls" ]]'
+}
+
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
 test_start_failure() {
   local old="$ROOT/media/old.mp4"
@@ -515,8 +542,8 @@ test_run_script() {
   check '[[ "$(RKNN_RT_LIB=/x/librknnrt.so configured base)" == "$configure -DRKNN_RT_LIB=/x/librknnrt.so" ]]'
   check '[[ "$(RKNN_RT_LIB=/x/librknnrt.so configured base)" == "" ]]'
 
-  # USB 摄像头：使用 MJPEG，并且不运行只适合 MIPI 摄像头的参数脚本
-  check 'APPLY_REAL_CAMERA_IQ=1 VERIFY=0 "$run" usb 1 >"$ROOT/output" 2>&1'
+  # USB 摄像头：使用 MJPEG
+  check 'VERIFY=0 "$run" usb 1 >"$ROOT/output" 2>&1'
   check '[[ "$(grep ^PIXEL_FORMAT= "$ROOT/used.conf" | tail -n 1)" == PIXEL_FORMAT=MJPEG ]]'
   check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1280 ]]'
   check '! ls /tmp/record_app_live_mux.*.conf 2>/dev/null | xargs -r grep -l "$ROOT/camera" | grep .'  # 临时配置已删除
@@ -556,7 +583,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(resume resume_gives_up autostart manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script preview)
+tests=(resume resume_gives_up autostart camera_params manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

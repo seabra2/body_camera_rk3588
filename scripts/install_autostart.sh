@@ -7,6 +7,7 @@ UNITS=(body-camera-save.service body-camera-panel.service)
 DEST="${DESTDIR:-}" # 测试或制作系统镜像时，安装到这个目录下，不启动服务
 UNIT_DIR="$DEST/etc/systemd/system"
 SETTINGS="$DEST/etc/default/body-camera"
+CAMERA_PARAMS="$DEST/etc/iqfiles/ov13855_CMK-OT2016-FV1_default.json"
 
 fail() {
   echo "install_autostart: $*" >&2
@@ -32,12 +33,22 @@ install_units() {
     sed "s|@ROOT@|$root|g" "$ROOT_DIR/systemd/$unit.in" >"$UNIT_DIR/$unit"
   done
   [[ -e "$SETTINGS" ]] || cp "$ROOT_DIR/systemd/body-camera.default" "$SETTINGS" # 不覆盖已有的设置
+  set_camera_params
   if [[ -z "$DEST" ]]; then
     systemctl daemon-reload
     systemctl enable --now "${UNITS[@]}"
     systemctl restart body-camera-panel.service # 之前已经在运行时，换成新的程序和设置
   fi
   echo "install_autostart: installed, settings=$SETTINGS"
+}
+
+# 使用 OV13855 的系统才有这个文件。设不成只是暗光下帧率可能变低，不影响安装
+set_camera_params() {
+  local restart=1
+  [[ -f "$CAMERA_PARAMS" ]] || return 0
+  [[ -z "$DEST" ]] || restart=0
+  IQ_FILE="$CAMERA_PARAMS" RESTART_RKAIQ="$restart" bash "$ROOT_DIR/scripts/apply_ov13855_1080p30_3a_iq.sh" ||
+    echo "install_autostart: warning: cannot set OV13855 parameters, continuing" >&2
 }
 
 uninstall_units() {

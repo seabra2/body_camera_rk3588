@@ -42,7 +42,6 @@ env（没有设置的项使用 config/ 中对应的配置）:
   RECORD_APP_PLATE_WATCHLIST=<文件.csv>       识别车牌时比对的名单，每行“车牌号,原因”。启用方法见 README
   AUDIO_DEVICE=plughw:CARD=rockchipes8388,DEV=0
   AUDIO_OFFSET_MS=0                           声音比画面早时用正数推后，晚时用负数提前，-2000 到 2000
-  APPLY_REAL_CAMERA_IQ=0                      不修改系统的摄像头参数
   VERIFY=0                                    不校验录好的文件
 EOF_USAGE
 }
@@ -152,11 +151,6 @@ device="$(config_value DEVICE)"
 if [[ ! -e "$device" ]]; then
   ls -l /dev/video* >&2 || true
   fail "capture device not found: $device"
-fi
-
-# 只有经过 ISP 的 MIPI 摄像头才需要设置，USB 摄像头自己处理画面
-if [[ "$MODE" != usb && "${APPLY_REAL_CAMERA_IQ:-1}" == 1 ]]; then
-  MAX_EXPOSURE_SEC="${MAX_EXPOSURE_SEC:-0.025}" "$ROOT_DIR/scripts/apply_ov13855_1080p30_3a_iq.sh"
 fi
 
 if ! compgen -G "$VENDORED_LIB_DIR/librockchip_mpp.so*" >/dev/null; then

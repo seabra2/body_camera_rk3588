@@ -84,7 +84,7 @@ flowchart LR
 bash scripts/check_record_app_hardware.sh
 
 # 2. 录制 10 秒 1080p30 有声 MP4，首次运行会联网下载并编译 MPP
-APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 10
+bash scripts/run_record_app_live_mux.sh base 10
 ```
 
 板子不能联网时，先在别的电脑上下载 `scripts/build_mpp.sh` 中指定版本的 MPP 源码，拷到板子后用 `MPP_SOURCE_DIR=<源码目录>` 指定。
@@ -93,18 +93,18 @@ APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 10
 
 找不到麦克风时仍然录像，只是没有声音。
 
-`APPLY_REAL_CAMERA_IQ` 默认为 `1`，会修改 `/etc/iqfiles/` 中的摄像头参数并重启 3A 服务，需要 root 权限；它用于避免暗光下自动曝光把帧率拉低。
+使用 OV13855 时，暗光下自动曝光可能把帧率拉低。用 root 运行一次 `scripts/apply_ov13855_1080p30_3a_iq.sh` 可以避免：它修改 `/etc/iqfiles/` 中的参数（先备份）并重启 3A 服务，之后一直有效；安装开机自启时会自动设置。录像时不会修改系统的参数。
 
 常用选项：
 
 ```bash
 # 录像同时开启网页预览，浏览器访问 http://<板子IP>:8080/（无鉴权，仅限可信网络）
 RECORD_APP_PREVIEW_ENABLE=1 RECORD_APP_PREVIEW_WIDTH=640 RECORD_APP_PREVIEW_HEIGHT=360 \
-  APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 60
+  bash scripts/run_record_app_live_mux.sh base 60
 
 # 同时推流；record_app 只负责推送，需要先运行一个 RTSP 服务器
 RECORD_APP_RTSP_URL=rtsp://<服务器>:8554/live \
-  APPLY_REAL_CAMERA_IQ=0 bash scripts/run_record_app_live_mux.sh base 60
+  bash scripts/run_record_app_live_mux.sh base 60
 
 # 使用 USB 摄像头录 720p30；先用 v4l2-ctl --list-devices 查看设备节点
 RECORD_APP_CAPTURE_DEVICE=/dev/video<编号> bash scripts/run_record_app_live_mux.sh usb 10
@@ -275,7 +275,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
 | `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错、过慢或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
-| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、重新配置的条件、安装开机自启 |
+| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、重新配置的条件、安装开机自启、设置摄像头参数 |
 | `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
