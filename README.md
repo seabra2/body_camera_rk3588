@@ -24,6 +24,8 @@ flowchart LR
     PQ --> MJPEG["PreviewNode<br/>HTTP MJPEG"]
     AQ --> AI["AiInferNode<br/>RKNN 目标检测或车牌识别"]
     AI --> JSONL["检测结果 JSONL"]
+    AI --> PM["PlateMonitor<br/>车牌去重、比对名单"]
+    PM --> REC["车牌记录 JSONL"] --> UP["plate_uploader.py<br/>独立进程，断网补传"]
     MJPEG --> QT["Qt 前端"]
 ```
 
@@ -45,7 +47,9 @@ flowchart LR
 | 预录 | 待机时在内存中保留最近几秒，开始录像时写在开头；默认不启用。用假摄像头和真实 ffmpeg 测试通过，未上板 |
 | HTTP MJPEG 预览 | 已实现，待上板验证；浏览器和 Qt 界面共用 |
 | AI 检测旁路 | 集成现成的 YOLOv5s 模型，默认不编译；只输出 JSONL，不叠框 |
-| 车牌识别 | 检测车牌、拉正后读出车牌号和颜色，支持双层车牌；逐帧输出到 JSONL，还没有去重和名单比对。单元测试通过，用真实模型在电脑上核对过，未上板；模型要自己转换 |
+| 车牌识别 | 检测车牌、拉正后读出车牌号和颜色，支持双层车牌；逐帧输出到 JSONL。单元测试通过，用真实模型在电脑上核对过，未上板；模型要自己转换 |
+| 车牌记录和名单比对 | 多帧投票，一辆车一条记录，可以查到在哪个录像的第几秒；命中名单时自动标记重点、网页标红、指示灯闪烁。用假的 NPU 和真实 ffmpeg 测试通过，未上板 |
+| 车牌上传 | 独立进程，断网时留在本地，恢复后补传，后台按编号去重；自带测试后台。在电脑上测试过断网、后台卡住和强制结束，未上板。字段名参考 GA/T 1400，没有按标准编码，不能直接对接标准平台 |
 | 4K30 | 实验性，未验证，未开放 |
 | RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 RTSP 服务器 MediaMTX v1.23.0 验证过正常观看、服务器重启、卡住和密码错误，未上板，也没有在真实网络中验证 |
 | 实体按键和指示灯 | 驱动和应用已写完，编译和单元测试已通过，未上板 |
@@ -63,6 +67,7 @@ flowchart LR
 | `config/`、`configs/` | 采集编码参数、录像档位 |
 | `scripts/` | 运行、控制与验证脚本 |
 | `tools/plate/` | [车牌模型的导出、量化和精度对比](tools/plate/README.md)，在 PC 上运行 |
+| `tools/plate_server.py` | 测试用的车牌接收后台 |
 | `third_party/` | RKNN 的头文件、运行库和模型，RGA 头文件（只给测试用）；MPP 由 `scripts/build_mpp.sh` 下载编译，不放在仓库里 |
 | `docs/` | 架构说明、开发日志、无摄像头验证方法 |
 
@@ -173,6 +178,43 @@ build/ai_offline_detect frames.nv12 1920 1080 result.jsonl plate_detect.rknn pla
 
 结果中每个车牌多出这几项：`plate` 车牌号（没认出来时为空）、`plate_score` 各个字的概率中最低的一个、`color` 颜色、`double_line` 是否双层、`corners` 原画面中的 4 个角点。每帧最多识别 8 个车牌。
 
+### 车牌记录、名单和上传
+
+识别车牌时，录像旁边会多一个 `<名称>_plates.jsonl`，每辆车一行。同一个车牌号在 5 秒内至少识别到 3 次才记录，个别帧认错一个字不影响结果；之后 60 秒没再看到，下次出现才算新的一条。
+
+名单是 UTF-8 编码的 CSV 文件，每行写“车牌号,原因”，在开始录像时读入，车牌号完全一致才算命中：
+
+```csv
+车牌号,原因
+京A12345,模拟：套牌
+```
+
+```bash
+# 通过 record_app_control.sh 启动，命中时才能自动标记重点；直接用运行脚本时只有记录和提醒
+USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
+  RECORD_APP_AI_MODEL=plate_detect.rknn RECORD_APP_AI_PLATE_MODEL=plate_rec.rknn \
+  RECORD_APP_PLATE_WATCHLIST=watchlist.csv RECORD_APP_PREVIEW_ENABLE=1 bash scripts/record_app_control.sh start
+
+# 查一个车牌在哪个录像的第几秒；--hits 只列出命中名单的
+python3 scripts/find_plate.py 京A12345
+
+# 在电脑上启动测试后台，在板子上启动上传程序；上传程序可以一直开着，不影响录像
+python3 tools/plate_server.py --db plates.db --bind 0.0.0.0
+python3 scripts/plate_uploader.py --url http://<电脑IP>:18080/VIID/MotorVehicles --device-id cam01
+curl -G http://<电脑IP>:18080/plates --data-urlencode plate=京A12345
+```
+
+命中时，车出现过的分段（以及第一次命中时的前一段）会标记为重点，预览网页的列表标红，录像灯和错误灯交替闪 5 秒。
+
+| 环境变量 | 默认值 | 含义 |
+|---|---|---|
+| `RECORD_APP_PLATE_MIN_SCORE` | 80 | 识别概率低于这个百分数的不参与投票 |
+| `RECORD_APP_PLATE_MIN_VOTES` | 3 | 至少识别到几次才记录 |
+| `RECORD_APP_PLATE_WINDOW_MS` | 5000 | 只统计最近这么久的结果 |
+| `RECORD_APP_PLATE_REPEAT_SEC` | 60 | 这么久没再看到，下次出现算新的一条 |
+
+这些默认值是估计的，还没有用实拍视频调整过。
+
 ## 测试
 
 以下单元测试用假的摄像头驱动、RGA 库、MPP 库、RKNN 库和 ffmpeg 代替真实环境（`test_segment_recording`、`test_ts_writer` 和 `test_record_pipeline` 使用真实的 ffmpeg），不需要开发板。它们验证程序逻辑，不能代替板端测试：
@@ -191,15 +233,17 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_v4l2_capture` | 取帧、坏帧、丢帧统计、超时、资源释放、MJPEG 解码 |
 | `test_preprocess` | 格式转换、去行填充、缩放旋转、水印；RGA 失败时改用 CPU |
 | `test_frame_worker` | 分支队列：满时等待或丢最旧帧、失败隔离、停止时不丢帧、卡住时限时放弃 |
-| `test_preview` | JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止 |
+| `test_preview` | JPEG 颜色、多人观看、观看者卡住时不影响其他人和停止、车牌列表 |
 | `test_ai` | 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理 |
 | `test_plate` | 车牌解码、拉正和 Python 参考实现一致；没有车牌、多个、倾斜、双层、没认出字、识别失败 |
-| `test_record_panel` | 按键控制录像和标记重点、自动待机、状态对应的灯、脚本失败或卡住、状态文件损坏 |
+| `test_plate_events` | 车牌投票和去重、读取名单、写记录、标记重点失败或卡住 |
+| `test_plate_upload` | 断网补传、后台出错或卡住、上传中途强制结束、队列满、测试后台的去重和查询 |
+| `test_record_panel` | 按键控制录像和标记重点、自动待机、命中名单时闪灯、状态对应的灯、脚本失败或卡住、状态文件损坏 |
 | `test_frontend` | Qt 界面：开始和停止的顺序、重点标记、待机预录、选择 USB 摄像头、脚本卡住、状态文件损坏、预览重连；需要 Qt5 |
 | `test_record_output` | 推流卡住、断开或过几秒才被拒绝，以及麦克风失灵时，本地录像仍然完整；声音时间的推算 |
 | `test_segment_recording` | 分段不丢帧，强制结束后仍能播放，掉帧和丢失声音后音画对齐；需要 ffmpeg 带 libx264、libx265 |
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
-| `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌、NPU 出错或卡死时录像完整；需要 ffmpeg 带 libx264 |
+| `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
 | `test_scripts` | 控制脚本：开始和停止、录像中途失败、断电后恢复、重新配置的条件 |
 | `test_mpp_encoder` | 行填充、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
@@ -209,6 +253,9 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 ## 已知问题
 
 - AI 检测没有上板：YOLOv5s 只用假的 RKNN 库测试过；车牌模型只在电脑上用 ONNX 版本核对过结果。在 NPU 上的精度和耗时都未验证。
+- 待机预录时不运行 AI，预录的那几秒里出现的车牌不会识别。
+- 车牌只差一个字的两辆车在 5 秒内先后出现、又没有同时出现在画面里时，可能只记一条。
+- 循环覆盖只删录像，不删车牌记录；录像已被删除的，`find_plate.py` 会提示。用同一个文件名重新录像时，旧的车牌记录会被覆盖，没来得及上传的会丢失。
 - 突然断电会丢失最后几秒录像：没写完的一个分片，加上还没写到磁盘的数据。每秒写盘对存储卡速度和寿命的影响没有测量。
 - 录像使用分片 MP4，少数老播放器可能拖动较慢或不显示总时长。
 - 界面中的 USB 摄像头固定使用 720p30 MJPEG，不会检查摄像头是否支持；不支持时录像和预览可能启动失败。
@@ -217,6 +264,6 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 - 推流时，MediaMTX 默认按收到数据的时刻重新计时，观看端的音画误差在电脑上测到最大 116 ms；在服务器配置中设置 `useAbsoluteTimestamp: yes` 后不超过 10 ms，但推流开始约 5 秒后才有画面。
 - 推流地址中的用户名和密码会以明文出现在状态文件、日志和 ffmpeg 的命令行中。
 - 掉帧时画面会停住，直到下一帧到来。
-- HTTP 预览没有鉴权，默认监听所有网卡，只能在可信网络中使用。
+- HTTP 预览没有鉴权，默认监听所有网卡，能打开它的人也能看到车牌和名单中的原因，只能在可信网络中使用。车牌上传和测试后台同样没有鉴权。
 
 设计说明见[总体架构设计](docs/architecture/总体架构设计.md)，改动过程见[重构日志](docs/dev_logs/20261222_项目瘦身与重构_开发日志.md)、[AI 检测重写日志](docs/dev_logs/20261222_AI检测重写_开发日志.md)和 [USB 摄像头支持日志](docs/dev_logs/20261222_USB摄像头MJPEG支持_开发日志.md)。

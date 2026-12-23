@@ -71,4 +71,5 @@ endif()
 
 if(NOT CMAKE_CROSSCOMPILING)
   register_test(test_scripts bash tests/test_scripts.sh)
+  register_test(test_plate_upload python3 tests/test_plate_upload.py)
 endif()

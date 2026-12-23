@@ -404,6 +404,12 @@ void testPassingCar()
     CHECK(!exists(app.file("a_part003.keep")) && !exists(app.file("a_part004.keep")));
     checkPlace(app);
 
+    // 上传程序认得录像程序写的记录
+    const std::string message = run("python3 -B -c \"import sys, json; sys.path.insert(0, 'scripts'); import plate_uploader; "
+                                    "print(json.dumps(plate_uploader.to_message(json.loads(open(sys.argv[1]).readline()), 'cam01'), "
+                                    "ensure_ascii=False))\" " + app.file("a_plates.jsonl"));
+    CHECK(message.find("\"PlateNo\": \"京A12345\"") != std::string::npos && message.find("\"Hit\": true") != std::string::npos);
+
     // 断电时分段时间没有写完整，仍然能找到
     std::ofstream(app.file("a_segments.csv")) << "a_part000.mp4,0.000000,2.0";
     checkPlace(app);

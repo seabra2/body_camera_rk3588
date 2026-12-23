@@ -2,10 +2,10 @@
 """查找车牌在哪个录像文件的第几秒。
 
 用法：
-  scripts/find_plate.py                     列出全部车牌
-  scripts/find_plate.py 京A12345            只查一个车牌，也可以只写一部分，例如 12345
-  scripts/find_plate.py --hits              只列出命中名单的
-  scripts/find_plate.py 京A12345 --dir <录像目录>
+  python3 scripts/find_plate.py                     列出全部车牌
+  python3 scripts/find_plate.py 京A12345            只查一个车牌，也可以只写一部分，例如 12345
+  python3 scripts/find_plate.py --hits              只列出命中名单的
+  python3 scripts/find_plate.py 京A12345 --dir <录像目录>
 
 录像程序把车牌写在录像旁边的 xxx_plates.jsonl 中，时间从录像开头算起；ffmpeg 每写完一段，
 把它的起止时间写到 xxx_segments.csv。最后一段或断电时没写进去的，用 ffprobe 读取前面几段的时长推算。
