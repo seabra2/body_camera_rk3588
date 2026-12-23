@@ -385,8 +385,12 @@ test_autostart() {
   check '"$install" install >"$ROOT/output"'
   check 'grep -qxF "ExecStart=\"$ROOT/build/record_panel_app\"" "$units/body-camera-panel.service"'
   check 'grep -qxF "ExecStop=/bin/bash \"$ROOT/scripts/record_app_control.sh\" stop" "$units/body-camera-save.service"'
-  check '[[ "$(grep -cxF "RequiresMountsFor=\"$ROOT\"" "$units"/*.service | grep -c ":1$")" == 2 ]]'  # 路径里有空格，要加引号
+  check '[[ "$(grep -cxF "RequiresMountsFor=\"$ROOT\"" "$units"/*.service | grep -c ":1$")" == 3 ]]'  # 路径里有空格，要加引号
   check 'grep -qx KillMode=process "$units/body-camera-panel.service" && ! grep -r @ROOT@ "$units"'
+  check 'grep -qxF "ExecStart=/usr/bin/python3 \"$ROOT/scripts/plate_uploader.py\"" "$units/body-camera-upload.service"'
+  # 上传服务和录像、按键程序没有依赖关系，读同一个设置文件
+  check '! grep -E "^(After|Before|Requires|Wants|BindsTo|PartOf|Conflicts)=" "$units/body-camera-upload.service" && ! grep -q upload "$units"/body-camera-{panel,save}.service'
+  check '[[ "$(grep -lxF "EnvironmentFile=-/etc/default/body-camera" "$units"/*.service | wc -l)" == 3 ]]'
   check '! grep -v "^#" "$settings" | grep .'  # 默认没有任何设置
   echo RECORD_PANEL_MODE=usb >"$settings"
   check '"$install" install >/dev/null && [[ "$(cat "$settings")" == RECORD_PANEL_MODE=usb ]]'

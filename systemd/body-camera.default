@@ -1,6 +1,6 @@
 # 执法记录仪的设置，按键、Qt 界面和 record_app_control.sh 开始的录像都使用，去掉行首的 # 才生效。
 # 可以使用 README 和 record_app_control.sh help 中列出的所有环境变量，路径要写绝对路径。
-# 修改后运行 systemctl restart body-camera-panel，从下一次录像开始生效。
+# 修改后运行 systemctl restart body-camera-panel body-camera-upload，从下一次录像开始生效。
 # 只能写“键=值”，不能写命令；说明要单独占一行，不能写在值的后面。
 
 # ---------- 按键 ----------
@@ -31,3 +31,7 @@
 #RECORD_APP_AI_MODEL=/opt/body-camera/plate_detect.rknn
 #RECORD_APP_AI_PLATE_MODEL=/opt/body-camera/plate_rec.rknn
 #RECORD_APP_PLATE_WATCHLIST=/opt/body-camera/watchlist.csv
+
+# ---------- 车牌上传 ----------
+# 后台地址，不填就不上传。设备编号用上面的 RECORD_APP_DEVICE_ID。查看日志：journalctl -u body-camera-upload
+#RECORD_APP_PLATE_UPLOAD_URL=http://<服务器IP>:18080/VIID/MotorVehicles

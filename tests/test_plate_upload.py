@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """车牌上传的测试：断网补传、后台出错或卡住、上传程序被强制结束、队列满。在本机启动真实的测试后台，不需要开发板。"""
+import importlib.util
 import json
 import os
 import signal
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -91,8 +93,12 @@ class UploadTest(unittest.TestCase):
                 file.write(json.dumps(record(number, number in hits), ensure_ascii=False) + "\n")
             file.write(tail)
 
-    def uploader(self, *args, device=("--device-id", "cam01"), env=None):
-        command = [sys.executable, UPLOADER, "--url", "http://127.0.0.1:%d/VIID/MotorVehicles" % self.port, *device,
+    def url(self):
+        return "http://127.0.0.1:%d/VIID/MotorVehicles" % self.port
+
+    def uploader(self, *args, device=("--device-id", "cam01"), env=None, url=None):
+        url = ("--url", self.url()) if url is None else url
+        command = [sys.executable, UPLOADER, *url, *device,
                    "--dir", self.dir, "--interval", "0.05", "--retry-min", "0.05", "--retry-max", "0.3",
                    "--timeout", "0.5"]
         process = subprocess.Popen(command + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -249,6 +255,39 @@ class UploadTest(unittest.TestCase):
         with self.server.store.lock:
             rows = self.server.store.db.execute("SELECT DeviceID FROM plates ORDER BY seq").fetchall()
         self.assertEqual([row[0] for row in rows], ["JJ-9", "CAM-001", "cam02"])
+
+    def test_url_from_environment(self):
+        """由 systemd 启动时地址来自设置文件。没有填就正常退出，写错时返回 2，两种情况都不再重启。"""
+        self.start_server()
+        self.write(range(2))
+        for value in ("", " "):
+            process = self.uploader(url=(), env={"RECORD_APP_PLATE_UPLOAD_URL": value})
+            self.assertIn(b"no server address", process.communicate(timeout=20)[0])
+            self.assertEqual(process.returncode, 0)
+        for value in ("127.0.0.1:18080", "http://<服务器IP>:18080/x", "http://a:port/"):
+            process = self.uploader(url=(), env={"RECORD_APP_PLATE_UPLOAD_URL": value})
+            self.assertIn(b"usage", process.communicate(timeout=20)[0])
+            self.assertEqual(process.returncode, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "plate_upload.db")))
+        self.assertEqual(self.run_once(url=(), env={"RECORD_APP_PLATE_UPLOAD_URL": self.url()})[0], 0)
+        self.assertEqual(self.received(), self.ids(range(2)))
+
+    def test_root_hands_over_queue(self):
+        """以 root 运行时，新建的队列文件交给项目目录的所有者；已有的文件不改。"""
+        spec = importlib.util.spec_from_file_location("plate_uploader", UPLOADER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.start_server()
+        folder = os.path.join(self.dir, "new")
+        database = os.path.join(folder, "plate_upload.db")
+        argv = [UPLOADER, "--url", self.url(), "--dir", folder, "--once"]
+        for expected in ([folder, database, database + ".lock"], []):
+            with mock.patch("os.geteuid", return_value=0), mock.patch("os.chown") as chown, \
+                    mock.patch("signal.signal"), mock.patch("sys.argv", argv):
+                self.assertEqual(module.main(), 0)
+            owner = os.stat(os.path.dirname(os.path.dirname(UPLOADER)))
+            self.assertEqual([call[0] for call in chown.call_args_list],
+                             [(path, owner.st_uid, owner.st_gid) for path in expected])
 
     def test_only_one_uploader(self):
         process = self.uploader()

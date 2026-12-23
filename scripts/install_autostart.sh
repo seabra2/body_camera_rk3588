@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 安装或卸载开机自启：开机后启动按键程序，不自动录像；关机前停止并保存录像。
+# 安装或卸载开机自启：开机后启动按键程序，不自动录像；关机前停止并保存录像。填了后台地址时，还会上传车牌。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-UNITS=(body-camera-save.service body-camera-panel.service)
+UNITS=(body-camera-save.service body-camera-panel.service body-camera-upload.service)
 DEST="${DESTDIR:-}" # 测试或制作系统镜像时，安装到这个目录下，不启动服务
 UNIT_DIR="$DEST/etc/systemd/system"
 SETTINGS="$DEST/etc/default/body-camera"
@@ -37,8 +37,11 @@ install_units() {
   set_camera_params
   if [[ -z "$DEST" ]]; then
     systemctl daemon-reload
-    systemctl enable --now "${UNITS[@]}"
-    systemctl restart body-camera-panel.service # 之前已经在运行时，换成新的程序和设置
+    systemctl enable --now body-camera-save.service
+    systemctl enable body-camera-panel.service body-camera-upload.service
+    # 之前已经在运行时，换成新的程序和设置。上传服务有问题不影响按键和录像
+    systemctl restart body-camera-panel.service
+    systemctl restart body-camera-upload.service || echo "install_autostart: warning: cannot start body-camera-upload" >&2
   fi
   echo "install_autostart: installed, settings=$SETTINGS"
 }
@@ -54,7 +57,7 @@ set_camera_params() {
 
 uninstall_units() {
   local unit
-  for unit in body-camera-panel.service body-camera-save.service; do # 先停按键程序，再保存录像
+  for unit in body-camera-upload.service body-camera-panel.service body-camera-save.service; do # 先停按键程序，再保存录像
     if [[ -z "$DEST" && -e "$UNIT_DIR/$unit" ]]; then
       systemctl disable --now "$unit"
     fi

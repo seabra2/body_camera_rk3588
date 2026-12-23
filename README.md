@@ -55,7 +55,7 @@ flowchart LR
 | RTSP 推流 | 代码已接入，支持断线重连；在电脑上用 RTSP 服务器 MediaMTX v1.23.0 验证过正常观看、服务器重启、卡住和密码错误，未上板，也没有在真实网络中验证 |
 | 实体按键和指示灯 | 驱动和应用已写完，编译和单元测试已通过，未上板 |
 | 录像中断后接着录 | 录像程序中途出错退出时，保存已录到的部分，自动录到新文件；连续失败几次后停下并报错。用假的录像程序测试通过，未上板 |
-| 开机自启 | 开机后启动按键程序，不自动录像；关机前停止并保存录像。在虚拟机上用真实的 systemd 和假的录像程序验证过，未上板 |
+| 开机自启 | 开机后启动按键程序，不自动录像；关机前停止并保存录像；填了后台地址时自动上传车牌。按键和保存录像的服务在虚拟机上用真实的 systemd 和假的录像程序验证过，未上板 |
 | 60 fps | 未验证，未开放；取决于传感器驱动是否提供该模式 |
 
 ## 目录
@@ -153,7 +153,9 @@ systemctl status body-camera-panel                # 按键程序，日志用 jou
 sudo bash scripts/install_autostart.sh uninstall
 ```
 
-开机后只启动按键程序，按键后才录像。按键程序崩溃时自动重启，正在进行的录像不受影响；正常关机时先停止并保存录像。
+同时安装车牌上传服务 `body-camera-upload`。在 `/etc/default/body-camera` 中填写 `RECORD_APP_PLATE_UPLOAD_URL`（后台地址）和 `RECORD_APP_DEVICE_ID`，再运行 `sudo systemctl restart body-camera-upload` 就开始上传；没有填地址时不运行。它崩溃后自动重启，和按键、录像互不影响。
+
+开机后只启动按键程序和上传服务，按键后才录像。按键程序崩溃时自动重启，正在进行的录像不受影响；正常关机时先停止并保存录像。
 
 图形界面用 `bash scripts/build.sh qt_frontend` 编译，用 `bash scripts/run_qt_frontend_real_screen.sh` 启动，插好 USB 摄像头后在“录像配置”页选择；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
 
@@ -283,7 +285,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_ai` | 缩放补边、检测框解码和去重、NPU 各步骤失败时的处理 |
 | `test_plate` | 车牌解码、拉正和 Python 参考实现一致；没有车牌、多个、倾斜、双层、没认出字、识别失败 |
 | `test_plate_events` | 车牌投票和去重、读取名单、写记录、标记重点失败或卡住 |
-| `test_plate_upload` | 断网补传、后台出错或卡住、上传中途强制结束、队列满、测试后台的去重和查询 |
+| `test_plate_upload` | 地址和编号的来源、断网补传、后台出错或卡住、上传中途强制结束、队列满、测试后台的去重和查询 |
 | `test_record_panel` | 按键控制录像和标记重点、自动待机、命中名单时闪灯、状态对应的灯、脚本失败或卡住、状态文件损坏 |
 | `test_frontend` | Qt 界面：开始和停止的顺序、重点标记、待机预录、选择 USB 摄像头、脚本卡住、状态文件损坏、预览重连；需要 Qt5 |
 | `test_record_output` | 推流卡住、断开或过几秒才被拒绝，以及麦克风失灵时，本地录像仍然完整；声音时间的推算 |
