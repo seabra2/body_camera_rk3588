@@ -34,23 +34,9 @@ wait_until() {
 # ---------- 假的外部程序 ----------
 
 mkdir "$WORK_DIR/bin"
-# 配置时像真的 cmake 一样记住选项
 cat >"$WORK_DIR/bin/cmake" <<'FAKE'
 #!/bin/bash
 echo "$*" >>"$ROOT/cmake_calls"
-if [[ "$1" == -S ]]; then
-  cache="$ROOT/build/CMakeCache.txt"
-  for option in "${@:5}"; do
-    name="${option#-D}"; name="${name%%=*}"; type=BOOL
-    [[ "$name" != RKNN_RT_LIB ]] || type=FILEPATH
-    [[ ! -f "$cache" ]] || sed -i "/^$name:/d" "$cache"
-    echo "$name:$type=${option#*=}" >>"$cache"
-  done
-  echo "MPP_LIBRARY:INTERNAL=$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" >>"$cache"
-  exit 0
-fi
-sleep "${FAKE_BUILD_SECONDS:-0}"
-exit "${FAKE_BUILD_CODE:-0}"
 FAKE
 # 内容以 GOOD 开头的文件才算完整的 MP4
 cat >"$WORK_DIR/bin/ffprobe" <<'FAKE'
@@ -205,7 +191,7 @@ test_duration() {
   check '[[ "$(field state)" == stopped ]]'
   check 'grep -q "^FRAME_COUNT=210$" "$ROOT/used.conf" && grep -q "^OSD_ENABLE=1$" "$ROOT/used.conf"'
   check '[[ "$(field last_record_path)" == "$ROOT/media/test_output/real_camera_video_camera0_osd_7s_record_app_live_mux.mp4" ]]'
-  check '[[ "$(cat "$ROOT/cmake_calls")" == "-S $ROOT -B $ROOT/build"$'"'\n'"'"--build $ROOT/build --target record_app --parallel 4" ]]'
+  check '[[ ! -e "$ROOT/cmake_calls" ]]'  # 录像时不编译
 }
 
 # 录像程序中途退出：能播放的部分要保留，并报告错误
@@ -438,7 +424,9 @@ test_start_failure() {
   check '! RECORD_APP_CAPTURE_DEVICE=/dev/nonexistent control start'
   check 'grep -q "capture device not found: /dev/nonexistent" "$ROOT/output"'
   check '[[ "$(field state)" == error && "$(field last_record_result)" == failed && "$(field last_record_size_bytes)" == 0 ]]'
-  check '! FAKE_BUILD_CODE=2 control start && [[ "$(field state)" == error && "$(field last_record_size_bytes)" == 0 ]]'
+  mv "$ROOT/build/record_app" "$ROOT/build/moved"
+  check '! control start && grep -q "bash scripts/build.sh" "$ROOT/output" && [[ "$(field state)" == error && "$(field last_record_size_bytes)" == 0 ]]'
+  mv "$ROOT/build/moved" "$ROOT/build/record_app"
   check '[[ "$(cat "$old")" == "GOOD old" ]]'  # 没有开始录，旧文件还在
   check '! RECORD_APP_RECORD_MODE=forever control start && ! control start base 0 && ! control start 4k 10'
   check '! control unknown'
@@ -452,12 +440,9 @@ test_stubborn() {
   check '[[ "$(field last_record_result)" == stopped && "$(field last_record_size_bytes)" == 10 ]]'
 }
 
-# 还在编译或等画面时停止：不算录像失败
+# 还在等画面时停止：不算录像失败
 test_stop_before_capture() {
   export RECORD_APP_RECORD_MODE=manual
-  check 'FAKE_BUILD_SECONDS=30 control start && [[ "$(field state)" == starting ]]'
-  check 'control stop'
-  check '[[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
   check 'FAKE_MODE=nocapture control start && control stop'
   check '[[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
 }
@@ -518,35 +503,43 @@ test_recover() {
   check 'control status && [[ "$(field state)" == stopped && "$(field last_record_result)" == none ]]'
 }
 
-# 只在选项或 MPP 变化时重新配置；直接运行脚本时校验录像文件
+# 直接运行脚本：只运行编好的程序，校验录像文件
 test_run_script() {
-  local run="$ROOT/scripts/run_record_app_live_mux.sh" configure="-S $ROOT -B $ROOT/build"
-  # 最近一次运行的配置命令，没有重新配置时为空
-  configured() {
-    VERIFY="${VERIFY:-0}" "$run" "$@" 1 >"$ROOT/output" 2>&1 || return 1
-    grep -c -- "^--build " "$ROOT/cmake_calls" >"$ROOT/builds"
-    grep "^-S " "$ROOT/cmake_calls"
-    rm "$ROOT/cmake_calls"
-  }
-  echo "MPP_LIBRARY:INTERNAL=/usr/lib/librockchip_mpp.so.1" >"$ROOT/build/CMakeCache.txt"  # 之前用系统自带的 MPP 编译过
+  local run="$ROOT/scripts/run_record_app_live_mux.sh"
+  rm -r "$ROOT/build/mpp-vendored"  # 录像时不能再去下载 MPP
   printf '#!/bin/sh\necho "$*" >"$ROOT/ffmpeg_call"\n' >"$ROOT/ffmpeg" && chmod +x "$ROOT/ffmpeg"
-  check '[[ "$(PATH="$ROOT:$PATH" VERIFY=1 configured base)" == "$configure" && "$(cat "$ROOT/builds")" == 1 ]]'
+  check 'PATH="$ROOT:$PATH" VERIFY=1 "$run" base 1 >"$ROOT/output" 2>&1'
   check 'grep -q "\.mp4 -f null -" "$ROOT/ffmpeg_call"'
   check 'grep -q "final_mp4=$ROOT/media/test_output/real_camera_video_camera0_1s_record_app_live_mux.mp4" "$ROOT/output"'
-  check '[[ "$(configured base)" == "" && "$(cat "$ROOT/builds")" == 1 ]]'  # 源码可能有改动，仍要编译
-
-  check '[[ "$(configured rga720)" == "$configure -DUSE_RGA=ON" ]]'
-  check '[[ "$(configured base)" == "" && "$(configured rga720)" == "" ]]'  # 来回切换不重新编译
-  check '[[ "$(USE_RKNN_DETECTOR=1 configured base)" == "$configure -DUSE_RKNN_DETECTOR=ON" ]]'
-  check '[[ "$(USE_RKNN_DETECTOR=1 configured base)" == "" ]]'
-  check '[[ "$(RKNN_RT_LIB=/x/librknnrt.so configured base)" == "$configure -DRKNN_RT_LIB=/x/librknnrt.so" ]]'
-  check '[[ "$(RKNN_RT_LIB=/x/librknnrt.so configured base)" == "" ]]'
+  check 'USE_RKNN_DETECTOR=1 USE_RGA=1 VERIFY=0 "$run" rga720 1 >"$ROOT/output" 2>&1 && [[ ! -e "$ROOT/cmake_calls" ]]'
 
   # USB 摄像头：使用 MJPEG
   check 'VERIFY=0 "$run" usb 1 >"$ROOT/output" 2>&1'
   check '[[ "$(grep ^PIXEL_FORMAT= "$ROOT/used.conf" | tail -n 1)" == PIXEL_FORMAT=MJPEG ]]'
   check '[[ "$(grep ^WIDTH= "$ROOT/used.conf" | tail -n 1)" == WIDTH=1280 ]]'
   check '! ls /tmp/record_app_live_mux.*.conf 2>/dev/null | xargs -r grep -l "$ROOT/camera" | grep .'  # 临时配置已删除
+}
+
+# 编译脚本：需要时准备 MPP，按环境变量设置选项。界面脚本只运行编好的程序
+test_build() {
+  local build="$ROOT/scripts/build.sh" configure="-S $ROOT -B $ROOT/build" compile="--build $ROOT/build"
+  printf 'echo mpp >>"$ROOT/cmake_calls"\n' >"$ROOT/scripts/build_mpp.sh"
+  built() {
+    rm -f "$ROOT/cmake_calls"
+    bash "$build" "$@" >"$ROOT/output" 2>&1 && cat "$ROOT/cmake_calls"
+  }
+  check '[[ "$(built)" == "$configure"$'"'\n'"'"$compile --parallel 4" ]]'
+  check '[[ "$(USE_RGA=1 USE_RKNN_DETECTOR=0 RKNN_RT_LIB=/x/a.so built record_app qt_frontend)" == "$configure -DUSE_RGA=1 -DUSE_RKNN_DETECTOR=0 -DRKNN_RT_LIB=/x/a.so"$'"'\n'"'"$compile --target record_app qt_frontend --parallel 4" ]]'
+  rm -r "$ROOT/build/mpp-vendored"
+  check '[[ "$(built qt_frontend)" == "$configure"* && "$(built record_app)" == "mpp"$'"'\n'"'"$configure"* && "$(built)" == mpp* ]]'
+  printf 'exit 1\n' >"$ROOT/scripts/build_mpp.sh"
+  check '! built >/dev/null && [[ ! -e "$ROOT/cmake_calls" ]]'
+
+  local screen="$ROOT/scripts/run_qt_frontend_real_screen.sh"
+  export QT_QPA_PLATFORM=offscreen
+  check '! "$screen" 2>"$ROOT/output" && grep -q "bash scripts/build.sh" "$ROOT/output"'
+  printf '#!/bin/sh\necho "$RECORD_APP_ROOT $*" >"$ROOT/qt_call"\n' >"$ROOT/build/qt_frontend" && chmod +x "$ROOT/build/qt_frontend"
+  check '"$screen" --fullscreen >/dev/null && [[ "$(cat "$ROOT/qt_call")" == "$ROOT --fullscreen" && ! -e "$ROOT/cmake_calls" ]]'
 }
 
 # 空闲预览
@@ -583,7 +576,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(resume resume_gives_up autostart camera_params manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script preview)
+tests=(resume resume_gives_up autostart camera_params manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script build preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done

@@ -19,7 +19,7 @@
 
 - [ ] 确认系统有没有被重刷。重刷过要重装 RKNN 2.5.0 环境。
 - [ ] 仓库自带的 RKNN 运行库是 1.5.2，换成和转换工具一致的 2.5.0。
-- [ ] 运行 `scripts/build_mpp.sh`，编译全部程序，再运行 `scripts/check_record_app_hardware.sh`。
+- [ ] 用 `USE_RKNN_DETECTOR=1 bash scripts/build.sh` 编译全部程序（系统有 librga 时加上 `USE_RGA=1`），再运行 `scripts/check_record_app_hardware.sh`。
 
 ### 2. 基本录像（先用 USB 摄像头）
 

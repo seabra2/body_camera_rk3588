@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 编译并运行 record_app，录制一个有声 MP4。在前台运行，按 Ctrl+C 停止并保存。
+# 运行 record_app，录制一个有声 MP4。在前台运行，按 Ctrl+C 停止并保存。要先用 scripts/build.sh 编译。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -7,7 +7,6 @@ MODE="${1:-base}"
 DURATION="${2:-10}"
 RECORD_MODE="${RECORD_APP_RECORD_MODE:-duration}"
 export RECORD_APP_SEGMENT_SEC="${RECORD_APP_SEGMENT_SEC:-180}"
-VENDORED_LIB_DIR="$ROOT_DIR/build/mpp-vendored/mpp"
 
 say() {
   echo "run_record_app_live_mux: $*"
@@ -145,7 +144,9 @@ check_files() {
   done
 }
 
-# ---------- 检查设备、编译 ----------
+# ---------- 检查程序和设备 ----------
+
+[[ -x "$ROOT_DIR/build/record_app" ]] || fail "build/record_app not found, build it first: bash scripts/build.sh record_app"
 
 device="$(config_value DEVICE)"
 if [[ ! -e "$device" ]]; then
@@ -153,34 +154,7 @@ if [[ ! -e "$device" ]]; then
   fail "capture device not found: $device"
 fi
 
-if ! compgen -G "$VENDORED_LIB_DIR/librockchip_mpp.so*" >/dev/null; then
-  bash "$ROOT_DIR/scripts/build_mpp.sh"
-fi
-export LD_LIBRARY_PATH="$VENDORED_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
-# 重新配置要花时间，会推迟录像开始，所以只在需要时做；源码有改动时 cmake --build 会自己处理。
-cache="$ROOT_DIR/build/CMakeCache.txt"
-cmake_options=()
-reconfigure=0
-grep -qsF "MPP_LIBRARY:INTERNAL=$VENDORED_LIB_DIR/" "$cache" || reconfigure=1
-# 要求某个选项为指定的值。不需要 RGA 或 AI 时不关闭它们，免得来回切换时反复编译
-require_option() {
-  cmake_options+=("-D$1=$3")
-  grep -qsxF "$1:$2=$3" "$cache" || reconfigure=1
-}
-if [[ "$MODE" == rga720* ]]; then
-  require_option USE_RGA BOOL ON
-fi
-if [[ "${USE_RKNN_DETECTOR:-0}" == 1 ]]; then
-  require_option USE_RKNN_DETECTOR BOOL ON
-fi
-if [[ -n "${RKNN_RT_LIB:-}" ]]; then
-  require_option RKNN_RT_LIB FILEPATH "$RKNN_RT_LIB"
-fi
-if ((reconfigure)); then
-  cmake -S "$ROOT_DIR" -B "$ROOT_DIR/build" "${cmake_options[@]}"
-fi
-cmake --build "$ROOT_DIR/build" --target record_app --parallel 4
+export LD_LIBRARY_PATH="$ROOT_DIR/build/mpp-vendored/mpp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 # ---------- 录像 ----------
 

@@ -22,9 +22,10 @@ EOF_USAGE
 }
 
 install_units() {
-  local unit root
-  [[ -x "$ROOT_DIR/build/record_panel_app" ]] ||
-    fail "build/record_panel_app not found, run: cmake -B build && cmake --build build --target record_panel_app"
+  local unit root program
+  for program in record_app record_panel_app; do
+    [[ -x "$ROOT_DIR/build/$program" ]] || fail "build/$program not found, build it first: bash scripts/build.sh"
+  done
   [[ "$ROOT_DIR" != *[\"\\\'\|\&]* ]] || fail "unsupported character in path: $ROOT_DIR"
   root="${ROOT_DIR//%/%%}" # % 在服务文件中有特殊含义
 

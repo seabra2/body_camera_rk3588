@@ -83,7 +83,10 @@ flowchart LR
 #    RECORD_APP_CAPTURE_DEVICE 和 AUDIO_DEVICE 指定
 bash scripts/check_record_app_hardware.sh
 
-# 2. 录制 10 秒 1080p30 有声 MP4，首次运行会联网下载并编译 MPP
+# 2. 编译，第一次会联网下载 MPP；改过代码后要重新运行
+bash scripts/build.sh record_app
+
+# 3. 录制 10 秒 1080p30 有声 MP4。录像脚本只运行编好的程序，不会编译
 bash scripts/run_record_app_live_mux.sh base 10
 ```
 
@@ -133,7 +136,7 @@ bash scripts/record_app_control.sh stop                                     # �
 
 录到 `stop` 为止的录像（`RECORD_APP_RECORD_MODE=manual`，按键和界面都用这种方式）中途出错退出时，会自动接着录到 `<名称>_r1`、`<名称>_r2`……。连续失败时等待时间逐次加倍，默认重试 5 次后停下并报错，用 `RECORD_APP_RESTART_MAX` 修改，设为 0 则不重试。中断期间的画面会丢失。
 
-开机自启用 systemd 实现，先编译 `record_panel_app`，再安装：
+开机自启用 systemd 实现，先用 `bash scripts/build.sh` 编译全部程序，再安装：
 
 ```bash
 sudo bash scripts/install_autostart.sh install    # 设置在 /etc/default/body-camera
@@ -143,7 +146,7 @@ sudo bash scripts/install_autostart.sh uninstall
 
 开机后只启动按键程序，按键后才录像。按键程序崩溃时自动重启，正在进行的录像不受影响；正常关机时先停止并保存录像。
 
-图形界面使用 `bash scripts/run_qt_frontend_real_screen.sh`，插好 USB 摄像头后在“录像配置”页选择；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
+图形界面用 `bash scripts/build.sh qt_frontend` 编译，用 `bash scripts/run_qt_frontend_real_screen.sh` 启动，插好 USB 摄像头后在“录像配置”页选择；没有开发板时，编译后运行 `./build/qt_frontend --mock` 可以查看界面。结构说明见 [Qt 界面设计](docs/architecture/Qt界面设计.md)。
 
 ## 编译目标
 
@@ -157,12 +160,12 @@ cmake --build build --parallel 4 --target record_app # 只编译一个
 
 | 目标 | 内容 |
 |---|---|
-| `record_app` | 后端，需要 MPP（先运行 `scripts/build_mpp.sh`）和 libjpeg |
+| `record_app` | 后端，需要 MPP（由 `scripts/build.sh` 准备，也可以单独运行 `scripts/build_mpp.sh`）和 libjpeg |
 | `qt_frontend` | Qt 界面，需要 Qt5（Debian/Ubuntu 上是 `qtbase5-dev`） |
 | `record_panel_app` | 按键和指示灯程序，需要先加载驱动，见 [drivers/record_panel/](drivers/record_panel/README.md) |
 | `fake_producer` | 模拟摄像头 |
 
-选项在配置时用 `-D` 指定，会一直保留，改变后受影响的文件自动重新编译：
+选项在配置时用 `-D` 指定，会一直保留，改变后受影响的文件自动重新编译。使用 `scripts/build.sh` 时，前三项用同名的环境变量指定，例如 `USE_RGA=1 bash scripts/build.sh`：
 
 | 选项 | 作用 |
 |---|---|
@@ -173,17 +176,20 @@ cmake --build build --parallel 4 --target record_app # 只编译一个
 
 在 x86 电脑上交叉编译 arm64 程序，用法见 `cmake/aarch64-linux-gnu.cmake`。内核驱动不用 CMake，仍由内核的编译系统编译。
 
-AI 检测要在编译和运行时都启用，运行脚本会按环境变量 `USE_RKNN_DETECTOR=1` 设置编译选项。下面的命令每 5 帧检测一次，结果写到指定的 JSONL 文件；使用 `third_party/rknn_detector/` 中自带的模型，可以用 `RECORD_APP_AI_MODEL` 换成别的 YOLOv5 模型：
+使用 `rga720` 模式或 AI，但编译时没有启用时，仍然照常录像，只在日志中提示：缩放改用 CPU，AI 关闭。
+
+AI 检测要在编译和运行时都启用。下面的命令每 5 帧检测一次，结果写到指定的 JSONL 文件；使用 `third_party/rknn_detector/` 中自带的模型，可以用 `RECORD_APP_AI_MODEL` 换成别的 YOLOv5 模型：
 
 ```bash
-USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
+USE_RKNN_DETECTOR=1 bash scripts/build.sh record_app
+RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_RESULT_PATH=media/test_output/ai.jsonl bash scripts/run_record_app_live_mux.sh base 10
 ```
 
 识别车牌时换成两个车牌模型，转换方法见 [tools/plate/README.md](tools/plate/README.md)：
 
 ```bash
-USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
+RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_MODEL=plate_detect.rknn RECORD_APP_AI_PLATE_MODEL=plate_rec.rknn \
   bash scripts/run_record_app_live_mux.sh base 10
 
@@ -220,7 +226,7 @@ build/ai_offline_detect frames.nv12 1920 1080 result.jsonl plate_detect.rknn pla
 
 ```bash
 # 通过 record_app_control.sh 启动，命中时才能自动标记重点；直接用运行脚本时只有记录和提醒
-USE_RKNN_DETECTOR=1 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
+RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_MODEL=plate_detect.rknn RECORD_APP_AI_PLATE_MODEL=plate_rec.rknn \
   RECORD_APP_PLATE_WATCHLIST=watchlist.csv RECORD_APP_PREVIEW_ENABLE=1 bash scripts/record_app_control.sh start
 
@@ -275,7 +281,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
 | `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错、过慢或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
-| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、重新配置的条件、安装开机自启、设置摄像头参数 |
+| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、录像时不编译、编译脚本、安装开机自启、设置摄像头参数 |
 | `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。
