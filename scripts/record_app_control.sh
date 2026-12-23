@@ -10,6 +10,27 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SELF="$ROOT_DIR/scripts/record_app_control.sh"
+
+# 读取设置文件，这样按键、界面和命令行开始的录像使用同样的设置。已有的环境变量优先，所以界面选择的分辨率
+# 和摄像头仍然有效。不用 source，免得执行文件中的命令。读不出来时按默认值录像。
+# 停止和查询也要读：文件中可能改了状态文件的位置。
+load_settings() {
+  local item options=(--quiet) device_given="${RECORD_APP_CAPTURE_DEVICE+1}"
+  [[ "$1" != start && "$1" != standby ]] || options=()
+  while IFS= read -r -d '' item; do
+    [[ -v "${item%%=*}" ]] || export "${item?}" || true
+  done < <(python3 "$ROOT_DIR/scripts/read_settings.py" "${options[@]}" "${RECORD_APP_SETTINGS_FILE:-/etc/default/body-camera}")
+
+  # 文件中的摄像头是给 RECORD_PANEL_MODE 用的。界面选了另一类摄像头时，不能拿来用
+  if [[ "$1" == start || "$1" == standby ]] && [[ -z "$device_given" && -n "${RECORD_APP_CAPTURE_DEVICE:-}" ]]; then
+    if [[ "$2" == usb && "${RECORD_PANEL_MODE:-base}" != usb || "$2" != usb && "${RECORD_PANEL_MODE:-base}" == usb ]]; then
+      echo "record_app_control: mode=$2, ignored the camera for mode=$RECORD_PANEL_MODE in settings"
+      unset RECORD_APP_CAPTURE_DEVICE
+    fi
+  fi
+}
+[[ "${1:-status}" == supervise ]] || load_settings "${1:-status}" "${2:-base}" # 监护进程继承了 start 的环境变量
+
 CONTROL_DIR="${RECORD_APP_CONTROL_DIR:-$ROOT_DIR/logs/record_app_control}"
 PID_FILE="$CONTROL_DIR/record_app.pid"
 STOP_FILE="$CONTROL_DIR/record_app.stop_requested"  # 存在表示用户要求停止，而不是录满时长
@@ -44,6 +65,8 @@ env:
   RECORD_APP_STATUS_PATH=$RECORD_APP_STATUS_PATH
   RECORD_APP_CONTROL_DIR=$CONTROL_DIR
   RECORD_APP_STOP_TIMEOUT_SEC=$STOP_TIMEOUT_SEC   超过这么久没停下来就再发一次 SIGTERM
+  RECORD_APP_SETTINGS_FILE=/etc/default/body-camera   设置文件，可以写这里的所有环境变量；已有的环境变量优先
+  RECORD_APP_PREVIEW_ENABLE=0              关闭预览。默认打开，640x360、10 帧/秒，只监听本机
   其余与 run_record_app_live_mux.sh 相同
 EOF_USAGE
 }
@@ -155,8 +178,19 @@ begin_from_standby() {
   return 1
 }
 
+# 没有指定的项使用产品的默认值，与直接运行 run_record_app_live_mux.sh 不同
+set_defaults() {
+  # 默认开预览，界面才能看到按键开始的录像。预览没有密码，所以只监听本机
+  export RECORD_APP_PREVIEW_ENABLE="${RECORD_APP_PREVIEW_ENABLE:-1}" RECORD_APP_PREVIEW_BIND="${RECORD_APP_PREVIEW_BIND:-127.0.0.1}"
+  export RECORD_APP_PREVIEW_FPS="${RECORD_APP_PREVIEW_FPS:-10}"
+  if [[ -z "${RECORD_APP_PREVIEW_WIDTH:-}${RECORD_APP_PREVIEW_HEIGHT:-}" ]]; then
+    export RECORD_APP_PREVIEW_WIDTH=640 RECORD_APP_PREVIEW_HEIGHT=360
+  fi
+}
+
 # 启动录像或待机之前：处理上一次没有收尾的录像，清掉旧的标记
 prepare() {
+  set_defaults
   mkdir -p "$CONTROL_DIR" "$(dirname "$RECORD_APP_STATUS_PATH")"
   if [[ -f "$RECORD_APP_ACTIVE_FILE" ]]; then
     echo "record_app_control: recovering interrupted recording $(cat "$RECORD_APP_ACTIVE_FILE")"

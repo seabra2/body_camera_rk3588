@@ -39,6 +39,7 @@
 - [ ] 确认编出的模块能加载，检查步骤见 [drivers/record_panel/README.md](drivers/record_panel/README.md#上板检查)。
 - [ ] 短按、长按、自动待机、出错亮灯、命中名单时闪灯。
 - [ ] 安装开机自启（`scripts/install_autostart.sh`）：开机后按键能录像，不会自己开始；重启后驱动能加载。
+- [ ] 按键开始录像，Qt 界面能看到画面；在 `/etc/default/body-camera` 中启用车牌识别后，从按键和界面开始的录像都能识别。
 - [ ] 录像中正常关机：录像保存完整。
 - [ ] 录像中结束 `record_app`（`kill -SEGV`）：自动接着录，记录中断了几秒；拔掉摄像头不插回，几次后停下并亮错误灯。
 - [ ] 录像中结束 `record_panel_app`：它自动重启，录像不中断。

@@ -124,6 +124,10 @@ bash scripts/run_record_app_live_mux.sh help
 
 后台启停使用 `scripts/record_app_control.sh start|stop|status`。录像默认分段保存为 `<名称>_part000.mp4`、`<名称>_part001.mp4`……。录像过程中执行 `record_app_control.sh mark`，会把当前分段和前一段标记为重点。录像结束后，旁边会生成 `<名称>.json`，记录实际帧率、编码和写盘耗时等信息；状态和日志分别在 `media/test_output/record_app_status.json` 和 `logs/record_app_control/`。
 
+按键、Qt 界面和命令行都通过 `record_app_control.sh` 录像，使用同一个设置文件 `/etc/default/body-camera`，安装开机自启时会生成，里面有车牌识别和名单的示例。每行写一项“环境变量=值”；已有的环境变量优先，所以界面选择的分辨率和摄像头仍然有效。没有这个文件或某一行写错时，提示后按默认值录像。
+
+这样开始的录像默认打开预览（640×360、10 帧/秒），供 Qt 界面显示，用 `RECORD_APP_PREVIEW_ENABLE=0` 关闭。命令行和按键开始时预览只监听 `127.0.0.1`；要在别的电脑上看，设置 `RECORD_APP_PREVIEW_BIND=0.0.0.0`，但它没有密码，只能在可信网络中使用。
+
 需要预录时，先待机再开始。待机期间摄像头和编码器一直工作，不写文件；`start` 之后，录像开头会带上之前的几秒：
 
 ```bash
@@ -228,7 +232,8 @@ build/ai_offline_detect frames.nv12 1920 1080 result.jsonl plate_detect.rknn pla
 # 通过 record_app_control.sh 启动，命中时才能自动标记重点；直接用运行脚本时只有记录和提醒
 RECORD_APP_AI_ENABLE=1 RECORD_APP_AI_INTERVAL=5 \
   RECORD_APP_AI_MODEL=plate_detect.rknn RECORD_APP_AI_PLATE_MODEL=plate_rec.rknn \
-  RECORD_APP_PLATE_WATCHLIST=watchlist.csv RECORD_APP_PREVIEW_ENABLE=1 bash scripts/record_app_control.sh start
+  RECORD_APP_PLATE_WATCHLIST=watchlist.csv bash scripts/record_app_control.sh start
+# 按键和 Qt 界面也要识别时，把这几项写进 /etc/default/body-camera，路径用绝对路径
 
 # 查一个车牌在哪个录像的第几秒；--hits 只列出命中名单的
 python3 scripts/find_plate.py 京A12345
@@ -281,7 +286,7 @@ MEDIAMTX=<mediamtx 程序路径> ctest -R test_segment_recording --output-on-fai
 | `test_ts_writer` | MPEG-TS 打包：包结构、时间戳、掉帧和超长录像；需要 ffmpeg 带 libx264、libx265 |
 | `test_record_pipeline` | 整个录像流程：普通录像、待机预录、开始失败、识别车牌并在录像中找到对应的画面、NPU 出错、过慢或卡死时录像完整；需要 ffmpeg 带 libx264 |
 | `test_storage_cleaner` | 循环覆盖：从最旧的开始删，正在录的、重点的和其他文件不能删 |
-| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、录像时不编译、编译脚本、安装开机自启、设置摄像头参数 |
+| `test_scripts` | 控制脚本：开始和停止、录像中途失败后接着录、断电后恢复、录像时不编译、编译脚本、读取设置文件、安装开机自启、设置摄像头参数 |
 | `test_mpp_encoder` | 行填充、直接编码和退回复制的条件、分段输出、硬件超时、资源释放；需要 MPP 头文件，先运行 `scripts/build_mpp.sh` |
 
 没有摄像头时，可以用 `v4l2loopback` 模拟输入，见[没有摄像头时的验证方法](docs/min_demo_usage.md)。

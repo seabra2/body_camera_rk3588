@@ -141,7 +141,7 @@ setup() {
   cp -r "$SOURCE_DIR/scripts" "$SOURCE_DIR/config" "$SOURCE_DIR/configs" "$ROOT/"
   cp "$WORK_DIR/record_app" "$ROOT/build/"
   touch "$ROOT/build/mpp-vendored/mpp/librockchip_mpp.so" "$ROOT/camera" "$ROOT/checks" "$ROOT/failures"
-  export RECORD_APP_CAPTURE_DEVICE="$ROOT/camera" RECORD_APP_STOP_TIMEOUT_SEC=2
+  export RECORD_APP_CAPTURE_DEVICE="$ROOT/camera" RECORD_APP_STOP_TIMEOUT_SEC=2 RECORD_APP_SETTINGS_FILE="$ROOT/settings"
   STATUS="$ROOT/media/test_output/record_app_status.json"
 }
 
@@ -416,6 +416,59 @@ IQ
   check 'IQ_FILE="$iq" control start && wait_until "[[ \$(field last_record_result) == completed ]]" && [[ ! -e "$ROOT/systemctl_calls" ]]'
 }
 
+# 设置文件：所有途径开始的录像都读它；已有的环境变量优先；不执行其中的命令；写错了也能录像
+test_settings() {
+  used() { field "$1" "$ROOT/used_env.json"; }
+  conf() { grep "^$1=" "$ROOT/used.conf" | tail -n 1; }
+  export RECORD_APP_RECORD_MODE=manual
+  # 没有文件：提示后用默认值，打开预览但只监听本机
+  check 'control start && grep -q "settings: No such file" "$ROOT/output" && wait_until "[[ \$(field state) == running ]]"'
+  check '[[ "$(conf PREVIEW_ENABLE) $(conf PREVIEW_BIND)" == "PREVIEW_ENABLE=1 PREVIEW_BIND=127.0.0.1" ]]'
+  check '[[ "$(conf PREVIEW_WIDTH) $(conf PREVIEW_HEIGHT) $(conf PREVIEW_FPS)" == "PREVIEW_WIDTH=640 PREVIEW_HEIGHT=360 PREVIEW_FPS=10" ]]'
+  check 'control stop && ! grep -q "No such file" "$ROOT/output"'
+
+  cat >"$ROOT/settings" <<'SETTINGS'
+# 注释
+; 也是注释
+RECORD_APP_AI_ENABLE=1
+  RECORD_APP_AI_MODEL = "/opt/模型 1/a\"b\$c.rknn"  
+RECORD_APP_AI_PLATE_MODEL='/opt/$HOME/\x.rknn'
+RECORD_APP_AI_RESULT_PATH=$(touch "$ROOT/executed")`touch "$ROOT/executed"`
+RECORD_APP_PLATE_WATCHLIST=/a\ b.csv # 不是注释
+RECORD_APP_VIDEO_WIDTH=640
+RECORD_APP_VIDEO_HEIGHT=1
+RECORD_APP_VIDEO_HEIGHT=480
+RECORD_APP_AI_HOT_C="70
+touch "$ROOT/executed"
+export RECORD_APP_AI_COOL_C=60
+UID=5
+RECORD_APP_AI_INTERVAL=\
+7
+RECORD_APP_PREVIEW_ENABLE=0
+SETTINGS
+  printf 'RECORD_APP_PLATE_MIN_VOTES=4\r\nRECORD_APP_CONTROL_DIR=%s' "$ROOT/control" >>"$ROOT/settings"  # Windows 换行，末尾没有换行
+  check 'RECORD_APP_VIDEO_WIDTH=1280 control start && wait_until "[[ \$(field state) == running ]]"'
+  check '[[ "$(grep -c "line .* ignored" "$ROOT/output")" == 3 && ! -e "$ROOT/executed" ]]'
+  check '[[ "$(used RECORD_APP_AI_ENABLE) $(used RECORD_APP_AI_INTERVAL) $(used RECORD_APP_PLATE_MIN_VOTES)" == "1 7 4" ]]'
+  check '[[ "$(used RECORD_APP_AI_MODEL)" == "/opt/模型 1/a\"b\\\$c.rknn" ]]'
+  check '[[ "$(used RECORD_APP_AI_PLATE_MODEL)" == "/opt/\$HOME/\\x.rknn" ]]'
+  check '[[ "$(used RECORD_APP_PLATE_WATCHLIST)" == "/a b.csv # 不是注释" && "$(used RECORD_APP_AI_HOT_C)" == None ]]'
+  check '[[ "$(conf WIDTH) $(conf HEIGHT) $(conf PREVIEW_ENABLE)" == "WIDTH=1280 HEIGHT=480 PREVIEW_ENABLE=0" ]]'
+  check 'control stop && grep -q "record_app_control: stopped" "$ROOT/output" && [[ "$(field last_record_result)" == stopped ]]'
+
+  # 自带的示例去掉注释就能用；待机也读
+  sed 's/^#\([A-Z_]*=\)/\1/' "$SOURCE_DIR/systemd/body-camera.default" >"$ROOT/settings"
+  check 'control standby && ! grep -q ignored "$ROOT/output" && wait_until "[[ \$(field state) == standby ]]"'
+  check '[[ "$(used RECORD_APP_AI_ENABLE) $(used RECORD_APP_PLATE_WATCHLIST)" == "1 /opt/body-camera/watchlist.csv" ]]'
+  check 'control start && control stop && [[ "$(field last_record_result)" == stopped ]]'
+
+  # 文件中的摄像头只用于同一类模式
+  printf 'RECORD_PANEL_MODE=usb\nRECORD_APP_CAPTURE_DEVICE=%s\n' "$ROOT/camera" >"$ROOT/settings"
+  unset RECORD_APP_CAPTURE_DEVICE
+  check 'control start usb && wait_until "[[ \$(field state) == running ]]" && [[ "$(conf DEVICE)" == "DEVICE=$ROOT/camera" ]] && control stop'
+  check '! control start base && grep -q "not found: /dev/video-camera0" "$ROOT/output"'
+}
+
 # 启动时就能发现的错误要直接报告，不能把旧文件当成这次的结果
 test_start_failure() {
   local old="$ROOT/media/old.mp4"
@@ -576,7 +629,7 @@ test_preview() {
   check '! "$preview" start 2>/dev/null'
 }
 
-tests=(resume resume_gives_up autostart camera_params manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script build preview)
+tests=(resume resume_gives_up autostart camera_params settings manual duration crash segments mark standby start_failure stubborn stop_before_capture recover run_script build preview)
 for name in "${tests[@]}"; do
   (setup "$name" && "test_$name") &
 done
